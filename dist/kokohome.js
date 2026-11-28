@@ -11,7 +11,7 @@
  * Kokonut UI is MIT licensed (https://github.com/kokonut-labs/kokonutui).
  */
 
-const VERSION = '1.0.3'
+const VERSION = '1.1.0'
 
 /* ------------------------------------------------------------------ easing */
 
@@ -675,6 +675,11 @@ class KokoCard extends HTMLElement {
     return runAction(this, this._hass, a, this.config.entity)
   }
   moreInfo(entityId = this.config.entity) { if (entityId) fire(this, 'hass-more-info', { entityId }) }
+  /** A button's main action: its tap_action, or else toggle/run its entity. */
+  press() {
+    if (this.config.tap_action) return this.action('tap_action')
+    if (this.config.entity && this._hass) return toggleEntity(this._hass, this.config.entity)
+  }
 
   getCardSize() { return 2 }
 }
@@ -742,6 +747,204 @@ function register(cls) {
       documentationURL: 'https://github.com/Iskelmaikel/kokohome',
     })
   }
+}
+
+/* ----------------------------------------------------------------- templates
+ * Text options can show live values: {state} and {name} are the card's own
+ * entity; {sensor.outside_temperature} is any entity's formatted state, and
+ * {sensor.x.name} its name.
+ */
+function fillTemplate(hass, text, entityId) {
+  if (text == null) return ''
+  return String(text).replace(/\{([a-z_]+\.[a-z0-9_]+|state|name)(\.name)?\}/gi, (m, key, nameSuffix) => {
+    if (!hass) return ''
+    const id = key === 'state' || key === 'name' ? entityId : key
+    const st = id && hass.states[id]
+    if (!st) return key === 'state' || key === 'name' ? '' : m
+    return key === 'name' || nameSuffix ? friendlyName(st) : formatState(hass, st)
+  })
+}
+/** Entity ids a template refers to, so the card can watch them. */
+function templateEntities(text) {
+  return [...String(text || '').matchAll(/\{([a-z_]+\.[a-z0-9_]+)(?:\.name)?\}/gi)].map((m) => m[1])
+}
+
+/* ------------------------------------------------------------- randomness */
+
+/** Seeded PRNG (mulberry32): the same seed draws the same pattern every load. */
+function seeded(seed = 1) {
+  let a = seed >>> 0
+  return () => { a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296 }
+}
+/** Smooth 3D value noise in [-1, 1] (x, y in cells, z for time). */
+function makeNoise(seed = 1) {
+  const r = seeded(seed), p = new Uint8Array(512), perm = [...Array(256).keys()]
+  for (let i = 255; i > 0; i--) { const j = Math.floor(r() * (i + 1)); [perm[i], perm[j]] = [perm[j], perm[i]] }
+  for (let i = 0; i < 512; i++) p[i] = perm[i & 255]
+  const g = new Float32Array(256).map(() => r() * 2 - 1)
+  const fade = (t) => t * t * t * (t * (t * 6 - 15) + 10)
+  const h = (x, y, z) => g[p[p[p[x & 255] + (y & 255)] + (z & 255)]]
+  return (x, y, z = 0) => {
+    const xi = Math.floor(x), yi = Math.floor(y), zi = Math.floor(z), xf = x - xi, yf = y - yi, zf = z - zi
+    const u = fade(xf), v = fade(yf), w = fade(zf)
+    const l = (a, b, t) => a + (b - a) * t
+    return l(
+      l(l(h(xi, yi, zi), h(xi + 1, yi, zi), u), l(h(xi, yi + 1, zi), h(xi + 1, yi + 1, zi), u), v),
+      l(l(h(xi, yi, zi + 1), h(xi + 1, yi, zi + 1), u), l(h(xi, yi + 1, zi + 1), h(xi + 1, yi + 1, zi + 1), u), v), w)
+  }
+}
+
+/* ---------------------------------------------------------------- backgrounds
+ * Base for the animated background cards: a canvas filling the card, with an
+ * optional heading, subtitle, entity state or nested card on top. Subclasses
+ * implement setup(w, h), frame(ctx, t, dt, pointer) and optionally press(x, y)
+ * and release(). The loop pauses off-screen and draws one still frame when
+ * reduced motion is on or speed is 0.
+ */
+class BackgroundCard extends KokoCard {
+  static bgForm() {
+    return [
+      row(field('title', sel.text(), 'Heading', 'Supports {state} and {sensor.x}'), field('subtitle', sel.text())),
+      field('entity', sel.entity(), 'Entity', 'Its state is shown large; {state} in the heading uses it too'),
+      row(field('height', sel.number(120, 800, 10, 'px')), field('speed', sel.number(0, 3, 0.1), 'Speed', '0 holds it still')),
+      field('interactive', sel.choose([{ value: 'true', label: 'Reacts to touch' }, { value: 'false', label: 'Still backdrop' }]), 'Touch'),
+      field('card', sel.yaml(), 'Card on top', 'Optional card shown over the background, as in YAML'),
+    ]
+  }
+  static defaults() { return { height: 260, speed: 1, interactive: true } }
+  watched() { return [this.config.entity, ...templateEntities(this.config.title), ...templateEntities(this.config.subtitle)].filter(Boolean) }
+  get live() { return String(this.config.interactive) !== 'false' }
+  get speed() { return Math.max(0, Number(this.config.speed ?? 1)) }
+
+  css() {
+    return `
+.k-card { position: relative; overflow: hidden; padding: 0; isolation: isolate; }
+.bg { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: pan-y; }
+.over { position: relative; z-index: 1; min-height: var(--bg-h, 260px); display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 6px; padding: 24px; box-sizing: border-box; text-align: center; pointer-events: none; }
+.over h2 { margin: 0; font-size: clamp(20px, 7cqw, 40px); line-height: 1.1; font-weight: 650; letter-spacing: -.02em; color: var(--k-fg); text-wrap: balance; }
+.over p { margin: 0; font-size: 14px; color: var(--k-fg-2); }
+.over .state { font-size: clamp(28px, 11cqw, 64px); font-weight: 650; letter-spacing: -.03em; font-variant-numeric: tabular-nums; color: var(--k-fg); }
+.over .nested { pointer-events: auto; width: 100%; max-width: 520px; }
+.over:empty { pointer-events: none; }
+` + (this.bgCss ? this.bgCss() : '')
+  }
+  render() { return `<div class="k-card"><canvas class="bg" aria-hidden="true"></canvas><div class="over"></div></div>` }
+
+  build() {
+    this.cv = this.$('.bg'); this.ctx = this.cv.getContext('2d'); this.over = this.$('.over')
+    this.$('.k-card').style.setProperty('--bg-h', `${Number(this.config.height) || 260}px`)
+    this.ptr = { x: -1e4, y: -1e4, px: -1e4, py: -1e4, vx: 0, vy: 0, inside: false, down: false }
+    this.t = 0; this.w = 0; this.h = 0
+    const c = this.config
+    this.over.innerHTML = `${c.title ? '<h2 class="title"></h2>' : ''}${c.entity ? '<div class="state"></div>' : ''}${c.subtitle ? '<p class="sub"></p>' : ''}${c.card ? '<div class="nested"></div>' : ''}`
+    if (c.card) { this.nested = new NestedCards(this); this.nested.build([c.card], (els) => this.$('.nested').replaceChildren(...els)) }
+    this.ro = new ResizeObserver(() => this.resize()); this.ro.observe(this.$('.k-card'))
+    this.io = new IntersectionObserver(([e]) => { this.visible = e.isIntersecting; this.kick() }); this.io.observe(this)
+    const cv = this.cv, pos = (e) => { const r = cv.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top] }
+    cv.addEventListener('pointermove', (e) => { const [x, y] = pos(e); const p = this.ptr; p.vx = x - p.x; p.vy = y - p.y; p.x = x; p.y = y; p.inside = true; this.kick() })
+    cv.addEventListener('pointerleave', () => { this.ptr.inside = false; this.ptr.down = false; this.release && this.release() })
+    cv.addEventListener('pointerdown', (e) => { if (!this.live) return; const [x, y] = pos(e); Object.assign(this.ptr, { x, y, down: true, inside: true, vx: 0, vy: 0 }); this.press && this.press(x, y); this.kick() })
+    cv.addEventListener('pointerup', () => { this.ptr.down = false; this.release && this.release() })
+    this.resize()
+  }
+  hassChanged() { if (this.nested) this.nested.hass = this.hass }
+  update() {
+    const c = this.config, h = this.hass
+    const t = this.$('.title'); if (t) t.textContent = fillTemplate(h, c.title, c.entity)
+    const s = this.$('.sub'); if (s) s.textContent = fillTemplate(h, c.subtitle, c.entity)
+    const st = this.$('.state'); if (st) st.textContent = formatState(h, this.stateObj)
+    this.onState && this.onState()
+  }
+  resize() {
+    const r = this.cv.getBoundingClientRect(), dpr = Math.min(2, window.devicePixelRatio || 1)
+    if (!r.width || !r.height) return
+    this.w = r.width; this.h = r.height; this.dpr = dpr
+    this.cv.width = Math.round(r.width * dpr); this.cv.height = Math.round(r.height * dpr)
+    this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+    this.setup && this.setup(this.w, this.h)
+    this.drawOnce()
+  }
+  get dark() { return this.hasAttribute('dark') }
+  /** Ink colour that reads on the card background, with alpha. */
+  ink(a = 1) { return this.dark ? `rgba(244,244,245,${a})` : `rgba(24,24,27,${a})` }
+  drawOnce() { if (this.w) { this.ctx.clearRect(0, 0, this.w, this.h); this.frame(this.ctx, this.t, 0, this.ptr) } }
+  kick() {
+    if (this.raf || !this.visible || !this.isConnected) return
+    if (reducedMotion() || this.speed === 0) { this.drawOnce(); return }
+    let last = performance.now()
+    const loop = (now) => {
+      const dt = Math.min(0.05, (now - last) / 1000) * this.speed; last = now; this.t += dt
+      if (this.w) { if (!this.keep) this.ctx.clearRect(0, 0, this.w, this.h); this.frame(this.ctx, this.t, dt, this.ptr) }
+      this.ptr.vx *= 0.8; this.ptr.vy *= 0.8
+      this.raf = this.visible && this.isConnected ? requestAnimationFrame(loop) : 0
+    }
+    this.raf = requestAnimationFrame(loop)
+  }
+  connected() { this.kick() }
+  disconnected() { cancelAnimationFrame(this.raf); this.raf = 0; this.ro && this.ro.disconnect(); this.io && this.io.disconnect() }
+  getCardSize() { return Math.ceil((Number(this.config.height) || 260) / 50) }
+  getGridOptions() { return { columns: 12, rows: 'auto', min_columns: 4 } }
+}
+
+
+/* ---------------------------------------------------------------------- texts
+ * Base for the text cards. `text` supports templates ({state}, {sensor.x});
+ * without it the entity's state is shown. Subclasses implement body() for the
+ * initial markup and show(text, first) to animate to a new value.
+ */
+class TextCard extends KokoCard {
+  static textForm(extra = []) {
+    return [
+      field('text', sel.text(), 'Text', 'Supports {state} and {sensor.x}; empty shows the entity state'),
+      field('entity', sel.entity(), 'Entity'),
+      ...extra,
+      row(field('size', sel.number(12, 160, 1, 'px'), 'Size'), field('align', sel.choose(['center', 'left', 'right']), 'Align')),
+      field('color', sel.text(), 'Colour', 'Any CSS colour; empty follows the theme'),
+    ]
+  }
+  static defaults() { return { size: 40, align: 'center' } }
+  watched() { return [this.config.entity, ...templateEntities(this.config.text)].filter(Boolean) }
+  value() {
+    const c = this.config
+    if (c.text != null && c.text !== '') return fillTemplate(this.hass, c.text, c.entity)
+    return c.entity ? formatState(this.hass, this.stateObj) : (this.constructor.sample || 'Kokohome')
+  }
+  css() {
+    return `
+.k-card { padding: 20px; container-type: inline-size; }
+.tx { font-size: min(var(--tx-size, 40px), 14cqw); line-height: 1.1; font-weight: 650; letter-spacing: -.02em; color: var(--tx-color, var(--k-fg)); text-align: var(--tx-align, center); overflow-wrap: anywhere; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+` + (this.textCss ? this.textCss() : '')
+  }
+  render() { return `<div class="k-card"><div class="tx" aria-hidden="true">${this.body ? this.body() : ''}</div><span class="sr" aria-live="polite"></span></div>` }
+  build() {
+    const c = this.config, box = this.$('.k-card')
+    box.style.setProperty('--tx-size', `${Number(c.size) || 40}px`)
+    box.style.setProperty('--tx-align', c.align || 'center')
+    if (c.color) box.style.setProperty('--tx-color', c.color)
+    this.tx = this.$('.tx'); this.shown = null
+    this.setup && this.setup()
+    if (!this.hass) this.update()
+  }
+  update() {
+    const v = this.value()
+    if (v === this.shown) return
+    const first = this.shown === null
+    this.shown = v
+    this.$('.sr').textContent = v
+    this.show(v, first)
+  }
+  getGridOptions() { return { columns: 12, rows: 'auto', min_columns: 3 } }
+}
+
+/** Form fields every action button shares. */
+function buttonForm(extra = []) {
+  return [
+    field('entity', sel.entity(), 'Entity', 'Pressing toggles or runs it, unless a tap action is set'),
+    row(field('name', sel.text(), 'Label'), field('icon', sel.icon())),
+    ...extra,
+    field('tap_action', sel.action(), 'Tap action'),
+  ]
 }
 
 // ---- cards/hold-button.js
@@ -7346,6 +7549,3983 @@ class ToolDock extends KokoCard {
 }
 
 register(ToolDock)
+}
+
+// ---- cards/dot-field.js
+{
+/**
+ * Kokonut Dot Field → Lovelace.
+ * A halftone membrane of dots. Swiping pushes the dots and leaves a wake
+ * (faster swipes, stronger wake); a tap sends a shockwave ring through it.
+ *
+ *   type: custom:kokonut-dot-field
+ *   title: Good evening            # optional overlay; supports {state}
+ *   entity: sensor.outside_temperature
+ *   spacing: 16                    # grid pitch in px
+ *   seed: 7                        # same pattern every load
+ *   color: '#18181b'               # dot colour (default follows the theme)
+ *   height: 260
+ */
+
+class DotField extends BackgroundCard {
+  static tag = 'kokonut-dot-field'
+  static cardName = 'Kokonut Dot Field'
+  static description = 'A halftone field of dots you push around; a tap sends a shockwave.'
+  static form() { return [...BackgroundCard.bgForm(), row(field('spacing', sel.number(8, 40, 1, 'px'), 'Dot spacing'), field('seed', sel.number(0, 9999)), field('color', sel.text(), 'Colour'))] }
+  static defaults() { return { ...BackgroundCard.defaults(), spacing: 16, seed: 7 } }
+  static getStubConfig() { return { title: 'Swipe across me' } }
+
+  setup(w, h) {
+    const s = Math.max(8, Number(this.config.spacing) || 16), noise = makeNoise(Number(this.config.seed) || 7)
+    this.dots = []
+    for (let y = s / 2; y < h; y += s) for (let x = s / 2; x < w; x += s) {
+      const n = (noise(x * 0.012, y * 0.012) + noise(x * 0.04, y * 0.04) * 0.4 + 1.4) / 2.8
+      this.dots.push({ x, y, ox: 0, oy: 0, vx: 0, vy: 0, r: 0.5 + n * (s * 0.12) })
+    }
+    this.rings = []
+  }
+  press(x, y) { this.rings.push({ x, y, r: 0, life: 1 }) }
+
+  frame(ctx, t, dt, p) {
+    const R = 70, live = this.live
+    const pv = Math.min(40, Math.hypot(p.vx, p.vy))
+    for (const ring of this.rings) { ring.r += 320 * Math.max(dt, 1 / 60); ring.life -= Math.max(dt, 1 / 60) * 0.7 }
+    this.rings = this.rings.filter((r) => r.life > 0)
+    ctx.fillStyle = this.config.color || this.ink(1)
+    for (const d of this.dots) {
+      const x = d.x + d.ox, y = d.y + d.oy
+      if (live && p.inside) {
+        const dx = x - p.x, dy = y - p.y, dist = Math.hypot(dx, dy)
+        if (dist < R && dist > 0.01) {
+          const f = (1 - dist / R) ** 2 * (1.5 + pv * 0.35)
+          d.vx += (dx / dist) * f + p.vx * 0.02 * (1 - dist / R); d.vy += (dy / dist) * f + p.vy * 0.02 * (1 - dist / R)
+        }
+      }
+      let boost = 0
+      for (const ring of this.rings) {
+        const dx = x - ring.x, dy = y - ring.y, dist = Math.hypot(dx, dy), band = Math.abs(dist - ring.r)
+        if (band < 18 && dist > 0.01) { const f = (1 - band / 18) * ring.life * 2.2; d.vx += (dx / dist) * f; d.vy += (dy / dist) * f; boost = Math.max(boost, (1 - band / 18) * ring.life) }
+      }
+      d.vx += -d.ox * 0.06; d.vy += -d.oy * 0.06; d.vx *= 0.86; d.vy *= 0.86
+      if (dt) { d.ox += d.vx; d.oy += d.vy }
+      const moved = Math.min(1, Math.hypot(d.ox, d.oy) / 14)
+      ctx.globalAlpha = 0.22 + moved * 0.5 + boost * 0.3
+      ctx.beginPath(); ctx.arc(d.x + d.ox, d.y + d.oy, d.r * (1 + moved * 0.6 + boost * 0.8), 0, Math.PI * 2); ctx.fill()
+    }
+    ctx.globalAlpha = 1
+  }
+}
+
+register(DotField)
+}
+
+// ---- cards/background-paths.js
+{
+/**
+ * Kokonut Background Paths → Lovelace.
+ * A ribbon of lines in one colour, in three depth layers, flowing endlessly and
+ * parting around the pointer.
+ *
+ *   type: custom:kokonut-background-paths
+ *   title: Living room
+ *   count: 42          # lines across the three layers
+ *   spread: 1          # how far the ribbon fans out (share of the height)
+ *   angle: -8          # tilt in degrees
+ *   color: '#18181b'
+ */
+
+class BackgroundPaths extends BackgroundCard {
+  static tag = 'kokonut-background-paths'
+  static cardName = 'Kokonut Background Paths'
+  static description = 'A flowing ribbon of lines that parts around your finger.'
+  static form() { return [...BackgroundCard.bgForm(), row(field('count', sel.number(6, 120), 'Lines'), field('spread', sel.number(0.2, 2, 0.1), 'Spread'), field('angle', sel.number(-45, 45, 1, '°'), 'Tilt')), field('color', sel.text(), 'Colour')] }
+  static defaults() { return { ...BackgroundCard.defaults(), count: 42, spread: 1, angle: -8 } }
+  static getStubConfig() { return { title: 'Kokohome' } }
+
+  setup() { this.part = { x: -1e4, y: -1e4, a: 0 } }
+
+  frame(ctx, t, dt, p) {
+    const { w, h } = this, c = this.config
+    const n = Math.max(3, Math.round(Number(c.count) || 42)), spread = Number(c.spread) || 1, tilt = Math.tan(((Number(c.angle) || 0) * Math.PI) / 180)
+    // The parting eases in and out with the pointer.
+    const q = this.part, on = this.live && p.inside
+    q.a += ((on ? 1 : 0) - q.a) * 0.08
+    if (on) { q.x += (p.x - q.x) * 0.2; q.y += (p.y - q.y) * 0.2 }
+    ctx.strokeStyle = c.color || this.ink(1)
+    for (let i = 0; i < n; i++) {
+      const layer = i % 3, u = i / (n - 1) - 0.5
+      const amp = [10, 18, 28][layer], spd = [0.35, 0.55, 0.8][layer]
+      ctx.globalAlpha = [0.1, 0.18, 0.3][layer]
+      ctx.lineWidth = [0.6, 0.9, 1.3][layer]
+      ctx.beginPath()
+      for (let x = -20; x <= w + 20; x += 12) {
+        const fan = 0.35 + 0.65 * (x / w)
+        let y = h / 2 + u * spread * h * fan + tilt * (x - w / 2) +
+          Math.sin(x * 0.006 + t * spd + i * 0.35) * amp + Math.sin(x * 0.013 - t * spd * 0.6 + i) * amp * 0.3
+        if (q.a > 0.01) {
+          const dx = x - q.x, dy = y - q.y, d = Math.hypot(dx, dy * 1.4)
+          if (d < 110) y += Math.sign(dy || 1) * (1 - d / 110) ** 2 * 46 * q.a
+        }
+        x === -20 ? ctx.moveTo(x, y) : ctx.lineTo(x, y)
+      }
+      ctx.stroke()
+    }
+    ctx.globalAlpha = 1
+  }
+}
+
+register(BackgroundPaths)
+}
+
+// ---- cards/shape-hero.js
+{
+/**
+ * Kokonut Shape Hero → Lovelace.
+ * Shapes drop in, pile up under the heading, and can be grabbed and thrown.
+ *
+ *   type: custom:kokonut-shape-hero
+ *   title: Welcome home
+ *   subtitle: '{sensor.outside_temperature} outside'
+ *   shapes: 14
+ *   colors: ['#f97316', '#18181b', '#a1a1aa', '#10b981']
+ *   height: 300
+ */
+
+const KINDS = ['circle', 'square', 'triangle', 'pill']
+const GRAVITY = 1500, BOUNCE = 0.35, FRICTION = 0.995
+
+class ShapeHero extends BackgroundCard {
+  static tag = 'kokonut-shape-hero'
+  static cardName = 'Kokonut Shape Hero'
+  static description = 'Shapes that drop in, pile up and can be grabbed and thrown.'
+  static form() { return [...BackgroundCard.bgForm(), row(field('shapes', sel.number(3, 40), 'Shapes'), field('seed', sel.number(0, 9999))), field('colors', sel.text(), 'Colours', 'Comma-separated, e.g. #f97316, #18181b')] }
+  static defaults() { return { ...BackgroundCard.defaults(), height: 300, shapes: 14, seed: 3 } }
+  static getStubConfig() { return { title: 'Grab a shape' } }
+  bgCss() { return `.over { justify-content: flex-start; padding-top: 28px; }` }
+
+  colors() {
+    const c = this.config.colors
+    const list = Array.isArray(c) ? c : typeof c === 'string' && c.trim() ? c.split(',').map((x) => x.trim()) : null
+    return list && list.length ? list : ['#f97316', this.dark ? '#e4e4e7' : '#18181b', '#a1a1aa', '#10b981', '#8b5cf6']
+  }
+  setup(w, h) {
+    if (this.bodies && this.bodies.length && Math.abs(this.lastW - w) < 4) return
+    this.lastW = w
+    const r = seeded(Number(this.config.seed) || 3), cols = this.colors(), n = Math.max(3, Math.round(Number(this.config.shapes) || 14))
+    const base = Math.max(14, Math.min(34, w / 18))
+    this.bodies = Array.from({ length: n }, (_, i) => {
+      const rad = base * (0.7 + r() * 0.6)
+      return { x: rad + r() * (w - rad * 2), y: -rad - i * (h / n) * 0.9 - r() * 60, vx: (r() - 0.5) * 60, vy: 0, a: r() * 6, va: (r() - 0.5) * 2, r: rad, kind: KINDS[i % KINDS.length], color: cols[i % cols.length] }
+    })
+    this.held = null
+  }
+  press(x, y) {
+    for (let i = this.bodies.length - 1; i >= 0; i--) {
+      const b = this.bodies[i]
+      if (Math.hypot(b.x - x, b.y - y) < b.r * 1.15) { this.held = b; b.gx = x - b.x; b.gy = y - b.y; this.cv.setPointerCapture && this.cv.style.setProperty('cursor', 'grabbing'); return }
+    }
+  }
+  release() { if (this.held) { this.held.vx = this.ptr.vx * 55; this.held.vy = this.ptr.vy * 55; this.held = null; this.cv.style.removeProperty('cursor') } }
+
+  frame(ctx, t, dt, p) {
+    const { w, h } = this, B = this.bodies
+    if (dt) {
+      const steps = 3, s = dt / steps
+      for (let k = 0; k < steps; k++) {
+        for (const b of B) {
+          if (b === this.held) { const nx = p.x - b.gx, ny = p.y - b.gy; b.vx = (nx - b.x) / s / steps; b.vy = (ny - b.y) / s / steps; b.x = nx; b.y = ny; continue }
+          b.vy += GRAVITY * s; b.vx *= FRICTION; b.x += b.vx * s; b.y += b.vy * s; b.a += b.va * s
+          if (b.y > h - b.r) { b.y = h - b.r; b.vy *= -BOUNCE; b.vx *= 0.9; b.va = b.vx / b.r }
+          if (b.x < b.r) { b.x = b.r; b.vx = Math.abs(b.vx) * BOUNCE } else if (b.x > w - b.r) { b.x = w - b.r; b.vx = -Math.abs(b.vx) * BOUNCE }
+        }
+        for (let i = 0; i < B.length; i++) for (let j = i + 1; j < B.length; j++) {
+          const a = B[i], b = B[j], dx = b.x - a.x, dy = b.y - a.y, d = Math.hypot(dx, dy), min = (a.r + b.r) * 0.92
+          if (d > 0 && d < min) {
+            const nx = dx / d, ny = dy / d, push = (min - d) / 2
+            const fa = a === this.held ? 0 : b === this.held ? 2 : 1, fb = b === this.held ? 0 : a === this.held ? 2 : 1
+            a.x -= nx * push * fa; a.y -= ny * push * fa; b.x += nx * push * fb; b.y += ny * push * fb
+            const rel = (b.vx - a.vx) * nx + (b.vy - a.vy) * ny
+            if (rel < 0) { const j2 = -rel * 0.6; if (fa) { a.vx -= nx * j2; a.vy -= ny * j2 } if (fb) { b.vx += nx * j2; b.vy += ny * j2 } a.va -= rel * 0.004; b.va += rel * 0.004 }
+          }
+        }
+      }
+    }
+    for (const b of B) {
+      ctx.save(); ctx.translate(b.x, b.y); ctx.rotate(b.a); ctx.fillStyle = b.color
+      ctx.shadowColor = 'rgba(0,0,0,.18)'; ctx.shadowBlur = 8; ctx.shadowOffsetY = 3
+      const r = b.r
+      ctx.beginPath()
+      if (b.kind === 'circle') ctx.arc(0, 0, r, 0, Math.PI * 2)
+      else if (b.kind === 'square') ctx.roundRect(-r * 0.85, -r * 0.85, r * 1.7, r * 1.7, r * 0.25)
+      else if (b.kind === 'triangle') { ctx.moveTo(0, -r); ctx.lineTo(r * 0.95, r * 0.75); ctx.lineTo(-r * 0.95, r * 0.75); ctx.closePath() }
+      else ctx.roundRect(-r * 1.1, -r * 0.5, r * 2.2, r, r * 0.5)
+      ctx.fill(); ctx.restore()
+    }
+  }
+}
+
+register(ShapeHero)
+}
+
+// ---- cards/wind.js
+{
+/**
+ * Kokonut Wind (flow field) → Lovelace.
+ * Streamlines drifting like air currents. The pointer parts them and leaves a
+ * swirling wake; a tap sends a gust that scatters them.
+ *
+ *   type: custom:kokonut-wind
+ *   title: '{sensor.wind_speed}'
+ *   density: 1        # 1 ≈ 700 particles on a wide card
+ *   speed: 1
+ *   color: '#18181b'
+ */
+
+class Wind extends BackgroundCard {
+  static tag = 'kokonut-wind'
+  static cardName = 'Kokonut Wind'
+  static description = 'Air currents drawn as streamlines; your finger leaves a wake, a tap a gust.'
+  static form() { return [...BackgroundCard.bgForm(), row(field('density', sel.number(0.2, 3, 0.1), 'Density'), field('color', sel.text(), 'Colour'))] }
+  static defaults() { return { ...BackgroundCard.defaults(), density: 1 } }
+  static getStubConfig(hass) {
+    const e = hass && Object.keys(hass.states).find((x) => x.startsWith('sensor.') && /wind/.test(x))
+    return e ? { entity: e, subtitle: 'Wind' } : { title: 'Wind' }
+  }
+  keep = true
+
+  setup(w, h) {
+    this.noise = makeNoise(11); this.rand = seeded(5)
+    const n = Math.round(700 * (Number(this.config.density) || 1) * Math.min(1.4, (w * h) / (640 * 260)))
+    this.ps = Array.from({ length: n }, () => this.spawn(true))
+    this.gusts = []
+  }
+  spawn(anywhere) {
+    const r = this.rand
+    return { x: anywhere ? r() * this.w : -4, y: r() * this.h, age: r() * 200, life: 120 + r() * 220 }
+  }
+  press(x, y) { this.gusts.push({ x, y, s: 1 }) }
+
+  frame(ctx, t, dt, p) {
+    const { w, h } = this
+    // Fade the previous frame for trails (transparent, so the card shows through).
+    ctx.globalCompositeOperation = 'destination-out'; ctx.fillStyle = `rgba(0,0,0,${dt ? 0.08 : 1})`; ctx.fillRect(0, 0, w, h)
+    ctx.globalCompositeOperation = 'source-over'
+    if (!dt) { for (let k = 0; k < 40; k++) this.step(1 / 60, t + k / 60, p, ctx) } else this.step(dt, t, p, ctx)
+    for (const g of this.gusts) g.s *= 0.9
+    this.gusts = this.gusts.filter((g) => g.s > 0.03)
+  }
+  step(dt, t, p, ctx) {
+    const { w, h } = this, live = this.live && p.inside
+    ctx.strokeStyle = this.config.color || this.ink(1); ctx.lineWidth = 1; ctx.globalAlpha = 0.35
+    ctx.beginPath()
+    for (const q of this.ps) {
+      const a = this.noise(q.x * 0.0035, q.y * 0.0035, t * 0.08) * Math.PI * 2.2
+      let vx = 46 + Math.cos(a) * 32, vy = Math.sin(a) * 32
+      if (live) {
+        const dx = q.x - p.x, dy = q.y - p.y, d = Math.hypot(dx, dy)
+        if (d < 90 && d > 0.1) { const f = (1 - d / 90) ** 2; vx += (dx / d) * 140 * f - (dy / d) * 120 * f + p.vx * 6 * f; vy += (dy / d) * 140 * f + (dx / d) * 120 * f + p.vy * 6 * f }
+      }
+      for (const g of this.gusts) { const dx = q.x - g.x, dy = q.y - g.y, d = Math.hypot(dx, dy) || 1; if (d < 220) { const f = (1 - d / 220) * g.s * 900; vx += (dx / d) * f; vy += (dy / d) * f } }
+      const nx = q.x + vx * dt, ny = q.y + vy * dt
+      ctx.moveTo(q.x, q.y); ctx.lineTo(nx, ny)
+      q.x = nx; q.y = ny; q.age += 1
+      if (q.x > w + 4 || q.x < -8 || q.y < -8 || q.y > h + 8 || q.age > q.life) Object.assign(q, this.spawn(q.age > q.life))
+    }
+    ctx.stroke(); ctx.globalAlpha = 1
+  }
+}
+
+register(Wind)
+}
+
+// ---- cards/topo-background.js
+{
+/**
+ * Kokonut Topo Background → Lovelace.
+ * A slowly drifting contour map. The pointer raises a hill, a tap sends a
+ * ripple, and index contours carry elevation labels like a survey map.
+ *
+ *   type: custom:kokonut-topo-background
+ *   title: '{sensor.outside_temperature}'
+ *   interval: 0.07     # height between contour lines (lower = more lines)
+ *   labels: true
+ *   seed: 26
+ *   color: '#18181b'
+ */
+
+const CELL = 10
+
+class TopoBackground extends BackgroundCard {
+  static tag = 'kokonut-topo-background'
+  static cardName = 'Kokonut Topo Background'
+  static description = 'A drifting contour map; your finger raises a hill, a tap sends a ripple.'
+  static form() { return [...BackgroundCard.bgForm(), row(field('interval', sel.number(0.03, 0.3, 0.01), 'Line interval'), field('seed', sel.number(0, 9999))), row(field('labels', sel.bool(), 'Elevation labels'), field('color', sel.text(), 'Colour'))] }
+  static defaults() { return { ...BackgroundCard.defaults(), interval: 0.07, labels: true, seed: 26 } }
+  static getStubConfig() { return { title: 'Contours' } }
+
+  setup(w, h) {
+    this.noise = makeNoise(Number(this.config.seed) || 26)
+    this.cols = Math.ceil(w / CELL) + 1; this.rows = Math.ceil(h / CELL) + 1
+    this.field = new Float32Array(this.cols * this.rows)
+    this.hill = { x: 0, y: 0, a: 0 }; this.ripples = []
+  }
+  press(x, y) { this.ripples.push({ x, y, r: 0, a: 1 }) }
+
+  frame(ctx, t, dt, p) {
+    const { cols, rows, field: F, noise } = this, c = this.config
+    const hill = this.hill, on = this.live && p.inside
+    hill.a += ((on ? 1 : 0) - hill.a) * 0.06
+    if (on) { hill.x += (p.x - hill.x) * 0.15; hill.y += (p.y - hill.y) * 0.15 }
+    for (const r of this.ripples) { r.r += 160 * Math.max(dt, 1 / 60); r.a *= 0.985 }
+    this.ripples = this.ripples.filter((r) => r.a > 0.05)
+    const z = t * 0.04
+    for (let j = 0; j < rows; j++) for (let i = 0; i < cols; i++) {
+      const x = i * CELL, y = j * CELL
+      let v = noise(x * 0.004, y * 0.004, z) * 0.75 + noise(x * 0.011, y * 0.011, z * 1.6) * 0.25
+      if (hill.a > 0.01) { const d2 = ((x - hill.x) ** 2 + (y - hill.y) ** 2) / (70 * 70); v += Math.exp(-d2) * 0.5 * hill.a }
+      for (const r of this.ripples) { const d = Math.hypot(x - r.x, y - r.y), band = d - r.r; if (Math.abs(band) < 40) v += Math.cos((band / 40) * Math.PI) * 0.12 * r.a * (1 - Math.abs(band) / 40) }
+      F[j * cols + i] = v
+    }
+    const step = Math.max(0.02, Number(c.interval) || 0.07), ink = c.color || this.ink(1)
+    ctx.strokeStyle = ink; ctx.fillStyle = ink
+    ctx.font = '600 9px ui-sans-serif, system-ui, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'
+    let k = 0
+    for (let lvl = -1 + step; lvl < 1; lvl += step, k++) {
+      const index = k % 5 === 0
+      ctx.globalAlpha = index ? 0.42 : 0.18; ctx.lineWidth = index ? 1.1 : 0.7
+      ctx.beginPath()
+      let labelAt = null
+      for (let j = 0; j < rows - 1; j++) for (let i = 0; i < cols - 1; i++) {
+        const a = F[j * cols + i], b = F[j * cols + i + 1], cc = F[(j + 1) * cols + i + 1], d = F[(j + 1) * cols + i]
+        const idx = (a > lvl) | ((b > lvl) << 1) | ((cc > lvl) << 2) | ((d > lvl) << 3)
+        if (idx === 0 || idx === 15) continue
+        const x = i * CELL, y = j * CELL
+        const top = [x + CELL * ((lvl - a) / (b - a)), y], right = [x + CELL, y + CELL * ((lvl - b) / (cc - b))]
+        const bottom = [x + CELL * ((lvl - d) / (cc - d)), y + CELL], left = [x, y + CELL * ((lvl - a) / (d - a))]
+        const seg = (p1, p2) => { ctx.moveTo(p1[0], p1[1]); ctx.lineTo(p2[0], p2[1]); if (index && !labelAt && i > 3 && j > 2 && i < cols - 4 && j < rows - 3 && (i + j + k) % 7 === 0) labelAt = p1 }
+        switch (idx) {
+          case 1: case 14: seg(left, top); break
+          case 2: case 13: seg(top, right); break
+          case 3: case 12: seg(left, right); break
+          case 4: case 11: seg(right, bottom); break
+          case 6: case 9: seg(top, bottom); break
+          case 7: case 8: seg(left, bottom); break
+          case 5: seg(left, top); seg(right, bottom); break
+          case 10: seg(top, right); seg(left, bottom); break
+        }
+      }
+      ctx.stroke()
+      if (index && labelAt && c.labels !== false) { ctx.globalAlpha = 0.6; ctx.fillText(String(Math.round((lvl + 1) * 600)), labelAt[0], labelAt[1] - 6) }
+    }
+    ctx.globalAlpha = 1
+  }
+}
+
+register(TopoBackground)
+}
+
+// ---- cards/drape-background.js
+{
+/**
+ * Kokonut Drape Background → Lovelace.
+ * A pleated curtain swaying in a light breeze. Push it with your finger, or
+ * grab a fold and pull it around. (The original is WebGL cloth; this is a 2D
+ * column-spring version with the same feel.)
+ *
+ *   type: custom:kokonut-drape-background
+ *   title: Bedroom
+ *   wind: 1          # breeze strength, 0 hangs still
+ *   pleat: 34        # pleat width in px along the top
+ *   color: '#b45309' # fabric colour
+ */
+
+const COLW = 4
+
+class DrapeBackground extends BackgroundCard {
+  static tag = 'kokonut-drape-background'
+  static cardName = 'Kokonut Drape Background'
+  static description = 'A pleated curtain swaying in a breeze; push it or grab a fold.'
+  static form() { return [...BackgroundCard.bgForm(), row(field('wind', sel.number(0, 3, 0.1), 'Breeze'), field('pleat', sel.number(12, 80, 1, 'px'), 'Pleat width'), field('color', sel.text(), 'Fabric colour'))] }
+  static defaults() { return { ...BackgroundCard.defaults(), wind: 1, pleat: 34 } }
+  static getStubConfig() { return { title: 'Good night' } }
+  bgCss() { return `.over h2, .over .state { color: #fff; text-shadow: 0 2px 14px rgb(0 0 0/.45); } .over p { color: #fde7d8; }` }
+
+  setup(w) {
+    const n = Math.ceil(w / COLW) + 2
+    this.sway = new Float32Array(n); this.vel = new Float32Array(n)
+    this.grab = null
+  }
+  press(x) { this.grab = { col: Math.round(x / COLW), x0: x } }
+  release() { this.grab = null }
+
+  fabric() {
+    const c = this.config.color
+    if (c) return c
+    return this.dark ? '#7c2d12' : '#c2410c'
+  }
+
+  frame(ctx, t, dt, p) {
+    const { w, h } = this, n = this.sway.length, wind = Number(this.config.wind ?? 1)
+    const pleat = Math.max(8, Number(this.config.pleat) || 34)
+    // Column springs: breeze + pointer push + grab, coupled to neighbours.
+    for (let i = 0; i < n; i++) {
+      const x = i * COLW
+      let f = Math.sin(t * 0.9 + x * 0.006) * 2.2 * wind + Math.sin(t * 2.3 + x * 0.019) * 0.8 * wind
+      if (this.live && p.inside && !this.grab) { const d = x - p.x; if (Math.abs(d) < 90) f += p.vx * 1.4 * (1 - Math.abs(d) / 90) }
+      if (this.grab) { const d = Math.abs(i - this.grab.col) * COLW; if (d < 140) f += ((p.x - this.grab.x0) * 0.9 - this.sway[i]) * 0.5 * (1 - d / 140) ** 2 }
+      const nb = ((this.sway[i - 1] ?? this.sway[i]) + (this.sway[i + 1] ?? this.sway[i])) / 2
+      this.vel[i] += (f - this.sway[i] * 0.05 + (nb - this.sway[i]) * 0.3) * (dt ? 1 : 0)
+      this.vel[i] *= 0.88
+    }
+    if (dt) for (let i = 0; i < n; i++) this.sway[i] += this.vel[i]
+    // Each strip hangs from the rod at the top and swings more towards the hem.
+    const base = this.fabric()
+    for (let i = 0; i < n - 1; i++) {
+      const x = i * COLW
+      const phase = (x / pleat) * Math.PI * 2 + this.sway[i] * 0.04
+      const light = 0.55 + Math.cos(phase) * 0.35 + Math.sin(phase * 0.5) * 0.05
+      const s0 = this.sway[i], s1 = this.sway[i + 1]
+      ctx.fillStyle = base
+      ctx.beginPath()
+      ctx.moveTo(x, 0); ctx.lineTo(x + COLW + 0.6, 0)
+      ctx.quadraticCurveTo(x + COLW + s1 * 0.4, h * 0.55, x + COLW + 0.6 + s1, h)
+      ctx.lineTo(x + s0, h); ctx.quadraticCurveTo(x + s0 * 0.4, h * 0.55, x, 0)
+      ctx.fill()
+      ctx.fillStyle = light > 0.55 ? `rgba(255,255,255,${(light - 0.55) * 0.7})` : `rgba(0,0,0,${(0.55 - light) * 0.9})`
+      ctx.fill()
+    }
+    // Rod shadow and a soft top fade.
+    const g = ctx.createLinearGradient(0, 0, 0, 18); g.addColorStop(0, 'rgba(0,0,0,.35)'); g.addColorStop(1, 'rgba(0,0,0,0)')
+    ctx.fillStyle = g; ctx.fillRect(0, 0, w, 18)
+  }
+}
+
+register(DrapeBackground)
+}
+
+// ---- cards/halftone-background.js
+{
+/**
+ * Kokonut Halftone Background → Lovelace.
+ * Prints an image as a halftone dot screen; a loupe follows your finger and
+ * shows the spot at twice the resolution. Without an image it prints a lit
+ * sphere. A camera entity is printed from its live snapshot.
+ *
+ *   type: custom:kokonut-halftone-background
+ *   image: /local/photo.jpg        # same origin, or served with CORS
+ *   camera: camera.front_door      # or a camera's snapshot (refreshes)
+ *   cell: 9                        # dot spacing in px
+ *   angle: 45                      # screen angle in degrees
+ *   loupe: true
+ */
+
+class HalftoneBackground extends BackgroundCard {
+  static tag = 'kokonut-halftone-background'
+  static cardName = 'Kokonut Halftone Background'
+  static description = 'An image or camera printed as halftone dots, with a loupe under your finger.'
+  static form() {
+    return [...BackgroundCard.bgForm(),
+      field('camera', sel.entity('camera'), 'Camera', 'Prints its snapshot'),
+      field('image', sel.text(), 'Or image URL', 'Same origin (e.g. /local/…) or served with CORS'),
+      row(field('cell', sel.number(4, 24, 1, 'px'), 'Dot spacing'), field('angle', sel.number(0, 90, 1, '°'), 'Screen angle'), field('loupe', sel.bool(), 'Loupe'))]
+  }
+  static defaults() { return { ...BackgroundCard.defaults(), cell: 9, angle: 45, loupe: true, speed: 1 } }
+  static getStubConfig(hass) {
+    const cam = hass && Object.keys(hass.states).find((x) => x.startsWith('camera.'))
+    return cam ? { camera: cam } : { title: 'Halftone' }
+  }
+  watched() { return [...super.watched(), this.config.camera].filter(Boolean) }
+
+  setup(w, h) {
+    this.src = document.createElement('canvas'); this.src.width = Math.ceil(w); this.src.height = Math.ceil(h)
+    this.sctx = this.src.getContext('2d', { willReadFrequently: true })
+    this.paintSource(); this.loupe = { x: 0, y: 0, a: 0 }
+  }
+  onState() {
+    const c = this.config, st = c.camera && this.hass && this.hass.states[c.camera]
+    const url = st ? st.attributes.entity_picture : c.image
+    if (url && (url !== this.url || Date.now() - (this.loaded || 0) > 10000)) this.load(url)
+  }
+  load(url) {
+    this.url = url; this.loaded = Date.now()
+    const img = new Image(); img.crossOrigin = 'anonymous'
+    img.onload = () => { this.img = img; this.paintSource(); this.drawOnce() }
+    img.src = url
+  }
+  paintSource() {
+    if (!this.sctx) return
+    const { width: w, height: h } = this.src, g = this.sctx
+    g.clearRect(0, 0, w, h)
+    if (this.img) {
+      const s = Math.max(w / this.img.width, h / this.img.height)
+      g.drawImage(this.img, (w - this.img.width * s) / 2, (h - this.img.height * s) / 2, this.img.width * s, this.img.height * s)
+    } else {
+      g.fillStyle = '#fff'; g.fillRect(0, 0, w, h)
+      const r = Math.min(w, h) * 0.38, cx = w * 0.62, cy = h * 0.52
+      const grd = g.createRadialGradient(cx - r * 0.4, cy - r * 0.45, r * 0.05, cx, cy, r)
+      grd.addColorStop(0, '#fff'); grd.addColorStop(0.5, '#8a8a8a'); grd.addColorStop(1, '#111')
+      g.fillStyle = grd; g.beginPath(); g.arc(cx, cy, r, 0, Math.PI * 2); g.fill()
+    }
+    try { this.data = g.getImageData(0, 0, w, h).data } catch (_) { this.data = null }
+  }
+  lum(x, y) {
+    const d = this.data, w = this.src.width
+    if (!d) return 1
+    const i = (Math.min(this.src.height - 1, Math.max(0, y | 0)) * w + Math.min(w - 1, Math.max(0, x | 0))) * 4
+    return (d[i] * 0.299 + d[i + 1] * 0.587 + d[i + 2] * 0.114) / 255
+  }
+  screen(ctx, cell, clip) {
+    const { w, h } = this, ang = ((Number(this.config.angle) || 45) * Math.PI) / 180, co = Math.cos(ang), si = Math.sin(ang)
+    const R = Math.hypot(w, h)
+    for (let v = -R; v < R; v += cell) for (let u = -R; u < R; u += cell) {
+      const x = w / 2 + u * co - v * si, y = h / 2 + u * si + v * co
+      if (x < -cell || y < -cell || x > w + cell || y > h + cell) continue
+      if (clip && Math.hypot(x - clip.x, y - clip.y) > clip.r + cell) continue
+      const r = (1 - this.lum(x, y)) * cell * 0.62
+      if (r > 0.25) { ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill() }
+    }
+  }
+  frame(ctx, t, dt, p) {
+    const cell = Math.max(3, Number(this.config.cell) || 9), L = this.loupe
+    ctx.fillStyle = this.ink(0.92)
+    this.screen(ctx, cell)
+    const on = this.config.loupe !== false && this.live && p.inside
+    L.a += ((on ? 1 : 0) - L.a) * 0.2
+    if (on) { L.x += (p.x - L.x) * 0.35; L.y += (p.y - L.y) * 0.35 }
+    if (L.a > 0.02) {
+      const r = 46 * L.a
+      ctx.save(); ctx.beginPath(); ctx.arc(L.x, L.y, r, 0, Math.PI * 2); ctx.clip()
+      ctx.fillStyle = this.dark ? '#18181b' : '#fff'; ctx.fillRect(L.x - r, L.y - r, r * 2, r * 2)
+      ctx.fillStyle = this.ink(0.95); this.screen(ctx, cell / 2, { x: L.x, y: L.y, r })
+      ctx.restore()
+      ctx.strokeStyle = this.ink(0.5); ctx.lineWidth = 1.5; ctx.beginPath(); ctx.arc(L.x, L.y, r, 0, Math.PI * 2); ctx.stroke()
+    }
+  }
+}
+
+register(HalftoneBackground)
+}
+
+// ---- cards/ink-background.js
+{
+/**
+ * Kokonut Ink Background → Lovelace.
+ * A headline written in ink on water. Stirring makes the letters bleed, a tap
+ * drops a new blot, and the headline gathers itself again. (The original is
+ * WebGL fluid; this is a particle version with the same behaviour.)
+ *
+ *   type: custom:kokonut-ink-background
+ *   text: Write freely.      # supports {state} and {sensor.x}
+ *   entity: sensor.outside_temperature
+ *   accent: '#2563eb'        # ink colour for blots (default: the headline's)
+ */
+
+class InkBackground extends BackgroundCard {
+  static tag = 'kokonut-ink-background'
+  static cardName = 'Kokonut Ink Background'
+  static description = 'A headline written in ink on water that bleeds when you stir it.'
+  static form() {
+    return [field('text', sel.text(), 'Headline', 'Written in ink; supports {state} and {sensor.x}'), field('accent', sel.text(), 'Blot colour'),
+      ...BackgroundCard.bgForm().filter((f) => f.name !== 'card')]
+  }
+  static defaults() { return { ...BackgroundCard.defaults(), text: 'Write freely.' } }
+  static getStubConfig() { return { text: 'Write freely.' } }
+  watched() { return [...super.watched(), ...templateEntities(this.config.text)] }
+
+  headline() { return fillTemplate(this.hass, this.config.text, this.config.entity) || 'Write freely.' }
+  setup(w, h) { this.rand = seeded(9); this.blots = []; this.layout(w, h) }
+  onState() { if (this.w && this.headline() !== this.written) this.layout(this.w, this.h) }
+  layout(w, h) {
+    const text = this.headline(); this.written = text
+    const off = document.createElement('canvas'); off.width = Math.ceil(w); off.height = Math.ceil(h)
+    const g = off.getContext('2d', { willReadFrequently: true })
+    let size = Math.min(h * 0.34, 72)
+    g.font = `700 ${size}px ui-serif, Georgia, serif`
+    while (g.measureText(text).width > w * 0.86 && size > 14) { size -= 2; g.font = `700 ${size}px ui-serif, Georgia, serif` }
+    g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillStyle = '#000'
+    g.fillText(text, w / 2, h / 2)
+    const d = g.getImageData(0, 0, off.width, off.height).data, step = Math.max(2, Math.round(size / 26))
+    const old = this.ps || []
+    this.ps = []
+    for (let y = 0; y < off.height; y += step) for (let x = 0; x < off.width; x += step) {
+      if (d[(y * off.width + x) * 4 + 3] > 128) {
+        const prev = old[this.ps.length]
+        this.ps.push({ hx: x, hy: y, x: prev ? prev.x : x, y: prev ? prev.y : y, vx: 0, vy: 0, bleed: prev ? 1 : 0 })
+      }
+    }
+    this.dot = step * 0.55
+  }
+  press(x, y) {
+    const r = this.rand
+    for (let i = 0; i < 160; i++) { const a = r() * Math.PI * 2, s = r() * 90; this.blots.push({ x, y, vx: Math.cos(a) * s, vy: Math.sin(a) * s, life: 1, r: 1 + r() * 2.5 }) }
+  }
+  frame(ctx, t, dt, p) {
+    const stir = this.live && p.inside && Math.hypot(p.vx, p.vy) > 0.5
+    const ink = this.ink(1)
+    for (const q of this.ps) {
+      if (stir) { const dx = q.x - p.x, dy = q.y - p.y, d = Math.hypot(dx, dy); if (d < 60) { const f = (1 - d / 60); q.vx += p.vx * 0.25 * f + (Math.sin(q.hy * 0.3 + t * 3) * 0.6) * f; q.vy += p.vy * 0.25 * f + (Math.cos(q.hx * 0.3 + t * 3) * 0.6) * f; q.bleed = Math.min(1, q.bleed + f * 0.3) } }
+      q.vx += (q.hx - q.x) * 0.012; q.vy += (q.hy - q.y) * 0.012
+      q.vx *= 0.9; q.vy *= 0.9
+      if (dt) { q.x += q.vx; q.y += q.vy; q.bleed *= 0.985 }
+    }
+    ctx.fillStyle = ink
+    for (const q of this.ps) {
+      const r = this.dot * (1 + q.bleed * 2.2)
+      ctx.globalAlpha = 0.85 - q.bleed * 0.6
+      ctx.beginPath(); ctx.arc(q.x, q.y, r, 0, Math.PI * 2); ctx.fill()
+    }
+    ctx.fillStyle = this.config.accent || ink
+    for (const b of this.blots) {
+      if (dt) { b.x += b.vx * dt; b.y += b.vy * dt; b.vx *= 0.94; b.vy *= 0.94; b.life -= dt * 0.25; b.r += dt * 4 }
+      ctx.globalAlpha = Math.max(0, b.life) * 0.18
+      ctx.beginPath(); ctx.arc(b.x, b.y, b.r, 0, Math.PI * 2); ctx.fill()
+    }
+    this.blots = this.blots.filter((b) => b.life > 0)
+    ctx.globalAlpha = 1
+  }
+}
+
+register(InkBackground)
+}
+
+// ---- cards/caustics-background.js
+{
+/**
+ * Kokonut Caustics Background → Lovelace.
+ * The floor of a pool: light ripples across it and the heading floats on the
+ * water, casting a wobbling shadow. A tap drops rings that bend the light.
+ *
+ *   type: custom:kokonut-caustics-background
+ *   title: Swim before work.     # supports {state} and {sensor.x}
+ *   entity: sensor.pool_temperature
+ *   water: '#0e7490'
+ */
+
+const RES = 5
+
+class CausticsBackground extends BackgroundCard {
+  static tag = 'kokonut-caustics-background'
+  static cardName = 'Kokonut Caustics Background'
+  static description = 'Light rippling over a pool floor; the heading floats and casts a shadow.'
+  static form() { return [...BackgroundCard.bgForm(), field('water', sel.text(), 'Water colour')] }
+  static defaults() { return { ...BackgroundCard.defaults(), title: 'Swim before work.' } }
+  static getStubConfig(hass) {
+    const e = hass && Object.keys(hass.states).find((x) => /pool|water/.test(x) && x.startsWith('sensor.'))
+    return e ? { entity: e, title: 'Pool' } : { title: 'Swim before work.' }
+  }
+  bgCss() { return `.over h2, .over .state { color: #f0fdff; text-shadow: var(--shadow, 0 18px 6px rgb(0 40 60/.35)); } .over p { color: #cffafe; }` }
+
+  setup(w, h) {
+    this.cw = Math.ceil(w / RES); this.ch = Math.ceil(h / RES)
+    this.off = document.createElement('canvas'); this.off.width = this.cw; this.off.height = this.ch
+    this.octx = this.off.getContext('2d'); this.img = this.octx.createImageData(this.cw, this.ch)
+    this.rings = []
+  }
+  press(x, y) { this.rings.push({ x, y, r: 0, a: 1 }) }
+  water() {
+    const hex = (this.config.water || (this.dark ? '#0b4f63' : '#0e7490')).replace('#', '')
+    const n = parseInt(hex.length === 3 ? hex.split('').map((c) => c + c).join('') : hex, 16)
+    return [(n >> 16) & 255, (n >> 8) & 255, n & 255]
+  }
+  frame(ctx, t, dt) {
+    const { cw, ch, img } = this, d = img.data, [wr, wg, wb] = this.water()
+    for (const r of this.rings) { r.r += 120 * Math.max(dt, 1 / 60); r.a *= 0.985 }
+    this.rings = this.rings.filter((r) => r.a > 0.04)
+    for (let j = 0; j < ch; j++) for (let i = 0; i < cw; i++) {
+      let x = i * RES, y = j * RES
+      for (const r of this.rings) { const dd = Math.hypot(x - r.x, y - r.y), band = dd - r.r; if (Math.abs(band) < 50) { const k = Math.sin((band / 50) * Math.PI) * 14 * r.a; x += ((x - r.x) / (dd || 1)) * k; y += ((y - r.y) / (dd || 1)) * k } }
+      const u = x * 0.018, v = y * 0.018
+      const a = Math.sin(u + t * 0.9) + Math.sin(v * 1.3 - t * 1.1) + Math.sin((u + v) * 0.7 + t * 0.6)
+      const b = Math.sin(u * 1.7 - t * 0.7 + Math.sin(v + t * 0.4)) + Math.sin(v * 1.9 + t * 0.8 + Math.sin(u * 0.8))
+      const c1 = Math.pow(1 - Math.abs(Math.sin(a * 1.2)), 6), c2 = Math.pow(1 - Math.abs(Math.sin(b * 1.1)), 8)
+      const L = Math.min(1, c1 * 0.7 + c2 * 0.6)
+      const k = (j * cw + i) * 4
+      d[k] = wr + (255 - wr) * L * 0.85; d[k + 1] = wg + (255 - wg) * L * 0.9; d[k + 2] = wb + (255 - wb) * L * 0.9; d[k + 3] = 255
+    }
+    this.octx.putImageData(img, 0, 0)
+    ctx.imageSmoothingEnabled = true
+    ctx.drawImage(this.off, 0, 0, this.w, this.h)
+    // The floating heading's shadow wobbles with the water.
+    const sx = Math.sin(t * 1.3) * 6, sy = 16 + Math.sin(t * 0.9) * 5, blur = 5 + Math.sin(t * 1.7) * 2
+    this.$('.over').style.setProperty('--shadow', `${sx.toFixed(1)}px ${sy.toFixed(1)}px ${blur.toFixed(1)}px rgb(0 40 60/.38)`)
+  }
+}
+
+register(CausticsBackground)
+}
+
+// ---- cards/rain-glass-background.js
+{
+/**
+ * Kokonut Rain Glass Background → Lovelace.
+ * A view through a rainy window: drops gather and run down the glass, each
+ * one a small lens on the view behind. Dragging wipes the fog off the glass,
+ * and it slowly fogs up again.
+ *
+ *   type: custom:kokonut-rain-glass-background
+ *   camera: camera.backyard     # view from a camera snapshot, or
+ *   image: /local/garden.jpg    # an image (same origin or CORS)
+ *   rain: 1                     # how hard it rains
+ *   title: '{sensor.outside_temperature}'
+ */
+
+class RainGlassBackground extends BackgroundCard {
+  static tag = 'kokonut-rain-glass-background'
+  static cardName = 'Kokonut Rain Glass Background'
+  static description = 'A view through a rainy window; drag to wipe the fog off the glass.'
+  static form() {
+    return [...BackgroundCard.bgForm(), field('camera', sel.entity('camera'), 'Camera', 'The view behind the glass'),
+      field('image', sel.text(), 'Or image URL'), row(field('rain', sel.number(0, 3, 0.1), 'Rain'))]
+  }
+  static defaults() { return { ...BackgroundCard.defaults(), rain: 1 } }
+  static getStubConfig(hass) {
+    const w = hass && Object.keys(hass.states).find((x) => x.startsWith('weather.'))
+    const cam = hass && Object.keys(hass.states).find((x) => x.startsWith('camera.'))
+    return { ...(cam ? { camera: cam } : {}), ...(w ? { title: `{${w}}` } : { title: 'Rainy day' }) }
+  }
+  watched() { return [...super.watched(), this.config.camera].filter(Boolean) }
+  bgCss() { return `.over h2, .over .state { color: #fff; text-shadow: 0 2px 12px rgb(0 0 0/.45); } .over p { color: #e4e4e7; }` }
+
+  setup(w, h) {
+    const mk = () => { const c = document.createElement('canvas'); c.width = Math.ceil(w); c.height = Math.ceil(h); return c }
+    this.sharp = mk(); this.blur = mk(); this.fog = mk(); this.comp = mk()
+    const f = this.fog.getContext('2d'); f.fillStyle = '#000'; f.fillRect(0, 0, w, h)
+    this.rand = seeded(4)
+    this.beads = Array.from({ length: Math.round((w * h) / 2600) }, () => ({ x: this.rand() * w, y: this.rand() * h, r: 0.8 + this.rand() * 2.4 }))
+    this.drops = []
+    this.paintView()
+  }
+  onState() {
+    const c = this.config, st = c.camera && this.hass && this.hass.states[c.camera]
+    const url = st ? st.attributes.entity_picture : c.image
+    if (url && (url !== this.url || Date.now() - (this.loaded || 0) > 15000)) {
+      this.url = url; this.loaded = Date.now()
+      const img = new Image(); img.crossOrigin = 'anonymous'
+      img.onload = () => { this.img = img; this.paintView(); this.drawOnce() }
+      img.src = url
+    }
+  }
+  paintView() {
+    if (!this.sharp) return
+    const { width: w, height: h } = this.sharp, g = this.sharp.getContext('2d')
+    if (this.img) { const s = Math.max(w / this.img.width, h / this.img.height); g.drawImage(this.img, (w - this.img.width * s) / 2, (h - this.img.height * s) / 2, this.img.width * s, this.img.height * s) } else {
+      // No view given: dusk city lights.
+      const sky = g.createLinearGradient(0, 0, 0, h); sky.addColorStop(0, '#1e293b'); sky.addColorStop(1, '#475569'); g.fillStyle = sky; g.fillRect(0, 0, w, h)
+      const r = seeded(8)
+      for (let i = 0; i < 60; i++) { const x = r() * w, y = h * 0.35 + r() * h * 0.65, rad = 6 + r() * 22; const gr = g.createRadialGradient(x, y, 0, x, y, rad); const hue = [38, 48, 200, 12][i % 4]; gr.addColorStop(0, `hsla(${hue},95%,70%,.9)`); gr.addColorStop(1, `hsla(${hue},95%,60%,0)`); g.fillStyle = gr; g.fillRect(x - rad, y - rad, rad * 2, rad * 2) }
+    }
+    const b = this.blur.getContext('2d'); b.clearRect(0, 0, w, h); b.filter = 'blur(14px) brightness(1.08) saturate(.8)'; b.drawImage(this.sharp, 0, 0); b.filter = 'none'
+    b.fillStyle = 'rgba(255,255,255,.12)'; b.fillRect(0, 0, w, h)
+  }
+  frame(ctx, t, dt, p) {
+    const { w, h } = this, rain = Number(this.config.rain ?? 1)
+    const fg = this.fog.getContext('2d')
+    // Wipe while dragging; the glass fogs up again slowly.
+    if (this.live && p.down) { fg.globalCompositeOperation = 'destination-out'; fg.lineCap = 'round'; fg.lineWidth = 46; fg.beginPath(); fg.moveTo(p.x - p.vx, p.y - p.vy); fg.lineTo(p.x, p.y); fg.stroke(); fg.globalCompositeOperation = 'source-over' }
+    if (dt) { fg.fillStyle = `rgba(0,0,0,${0.004 * (dt * 60)})`; fg.fillRect(0, 0, w, h) }
+    const cg = this.comp.getContext('2d'); cg.clearRect(0, 0, w, h); cg.drawImage(this.blur, 0, 0); cg.globalCompositeOperation = 'destination-in'; cg.drawImage(this.fog, 0, 0); cg.globalCompositeOperation = 'source-over'
+    ctx.drawImage(this.sharp, 0, 0, w, h); ctx.drawImage(this.comp, 0, 0, w, h)
+    // Running drops.
+    if (dt && this.rand() < 0.05 * rain) this.drops.push({ x: this.rand() * w, y: -6, r: 2.5 + this.rand() * 3, v: 30 + this.rand() * 80, trail: [] })
+    for (const d of this.drops) {
+      if (dt) { d.v += (this.rand() - 0.45) * 30; d.y += Math.max(10, d.v) * dt; d.x += Math.sin(d.y * 0.05 + d.r) * 0.3; if (this.rand() < 0.3) d.trail.push({ x: d.x, y: d.y, r: d.r * 0.35 }) }
+      if (d.trail.length > 40) d.trail.shift()
+    }
+    this.drops = this.drops.filter((d) => d.y < h + 10)
+    const lens = (x, y, r) => {
+      ctx.save(); ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.clip()
+      // A drop flips and shrinks the view behind it, like a lens.
+      ctx.translate(x, y); ctx.scale(-0.5, -0.5); ctx.drawImage(this.sharp, -x, -y, w, h); ctx.restore()
+      ctx.strokeStyle = 'rgba(0,0,0,.25)'; ctx.lineWidth = 0.8; ctx.beginPath(); ctx.arc(x, y + 0.5, r, 0.2, Math.PI - 0.2); ctx.stroke()
+      ctx.fillStyle = 'rgba(255,255,255,.7)'; ctx.beginPath(); ctx.arc(x - r * 0.35, y - r * 0.4, Math.max(0.5, r * 0.22), 0, Math.PI * 2); ctx.fill()
+    }
+    for (const b of this.beads) lens(b.x, b.y, b.r)
+    for (const d of this.drops) { for (const s of d.trail) lens(s.x, s.y, s.r); lens(d.x, d.y, d.r) }
+  }
+}
+
+register(RainGlassBackground)
+}
+
+// ---- cards/typing-text.js
+{
+/**
+ * Kokonut Typing Text → Lovelace.
+ * Types phrases with a caret that blinks only while idle. Optionally hits a
+ * neighbouring key, pauses and corrects it. Deletes by backspacing, or by
+ * selecting the phrase and removing it in one go.
+ *
+ *   type: custom:kokonut-typing-text
+ *   texts:                          # cycle through these (templates allowed)
+ *     - Good morning
+ *     - 'It is {sensor.outside_temperature} outside'
+ *   text: '{state}'                 # or one text / the entity's state
+ *   entity: sensor.washing_machine
+ *   typos: true
+ *   delete_mode: backspace | select
+ *   typing_speed: 50                # ms per character
+ *   pause: 1600                     # ms to read a phrase before deleting
+ */
+
+const KEYS = 'qwertyuiop asdfghjkl zxcvbnm'
+const neighbour = (ch) => {
+  const lower = ch.toLowerCase(), i = KEYS.indexOf(lower)
+  if (i < 0 || lower === ' ') return null
+  const n = KEYS[i + (Math.random() < 0.5 ? -1 : 1)]
+  return n && n !== ' ' ? (ch === lower ? n : n.toUpperCase()) : null
+}
+
+class TypingText extends TextCard {
+  static tag = 'kokonut-typing-text'
+  static cardName = 'Kokonut Typing Text'
+  static description = 'A typewriter title with a blinking caret, optional typos and two delete styles.'
+  static sample = 'Welcome home'
+  static form() {
+    return TextCard.textForm([
+      field('texts', sel.text(), 'Or several phrases', 'One per line in YAML as a list; they are typed in turn', { selector: { text: { multiple: true } } }),
+      row(field('typos', sel.bool(), 'Typos'), field('delete_mode', sel.choose(['backspace', 'select']), 'Delete by')),
+      row(field('typing_speed', sel.number(15, 300, 5, 'ms'), 'Per character'), field('pause', sel.number(200, 10000, 100, 'ms'), 'Pause')),
+    ])
+  }
+  static defaults() { return { ...TextCard.defaults(), typos: false, delete_mode: 'backspace', typing_speed: 50, pause: 1600 } }
+  static getStubConfig() { return { texts: ['Welcome home', 'Lights are on', 'Have a nice evening'] } }
+  watched() { return [...super.watched(), ...(this.config.texts || []).flatMap(templateEntities)] }
+  textCss() {
+    return `.caret { display: inline-block; width: .08em; height: 1em; margin-left: .04em; vertical-align: -.12em; background: currentColor; border-radius: 1px; }
+.caret.idle { animation: blink 1s steps(1) infinite; } @keyframes blink { 50% { opacity: 0 } }
+.sel { background: color-mix(in srgb, var(--k-accent) 30%, transparent); border-radius: 2px; }`
+  }
+  body() { return '<span class="typed"></span><span class="caret idle"></span>' }
+  phrases() {
+    const list = this.config.texts
+    if (Array.isArray(list) && list.length) return list.map((t) => fillTemplate(this.hass, t, this.config.entity))
+    return [this.value()]
+  }
+  value() { return Array.isArray(this.config.texts) && this.config.texts.length ? this.phrases().join('\u0001') : super.value() }
+  show() { this.run = (this.run || 0) + 1; this.loop(this.run) }
+  disconnected() { this.run = (this.run || 0) + 1 }
+  connected() { if (this.shown !== null) this.show() }
+
+  async loop(run) {
+    const typed = this.$('.typed'), caret = this.$('.caret'), c = this.config
+    const speed = Number(c.typing_speed) || 50, alive = () => run === this.run && this.isConnected
+    const idle = (on) => caret.classList.toggle('idle', on)
+    if (reducedMotion()) { typed.textContent = this.phrases()[0]; return }
+    // Clear whatever is there first.
+    while (typed.textContent && alive()) { typed.textContent = typed.textContent.slice(0, -1); await wait(18) }
+    let k = 0
+    while (alive()) {
+      const list = this.phrases(), text = list[k % list.length]
+      idle(false)
+      for (let i = 0; i < text.length && alive(); i++) {
+        const slip = c.typos && i > 2 && Math.random() < 0.06 && neighbour(text[i])
+        if (slip) { typed.textContent += slip; await wait(speed * 3); typed.textContent = typed.textContent.slice(0, -1); await wait(speed * 1.5) }
+        typed.textContent += text[i]
+        await wait(speed * (0.6 + Math.random() * 0.8) * (text[i] === ' ' ? 1.6 : 1))
+      }
+      idle(true)
+      if (list.length < 2) return
+      await wait(Number(c.pause) || 1600)
+      if (!alive()) return
+      idle(false)
+      if (c.delete_mode === 'select') {
+        typed.innerHTML = `<span class="sel">${escapeHtml(typed.textContent)}</span>`; await wait(420); typed.textContent = ''
+      } else {
+        while (typed.textContent && alive()) { typed.textContent = typed.textContent.slice(0, -1); await wait(30) }
+      }
+      await wait(400); k++
+    }
+  }
+}
+
+register(TypingText)
+}
+
+// ---- cards/dynamic-text.js
+{
+/**
+ * Kokonut Dynamic Text → Lovelace.
+ * Morphs one string into another: shared letters travel to their new places,
+ * removed letters fall away, new letters land. Or "decode" (monospace cells
+ * scramble and lock in left to right), or "cycle" through words.
+ *
+ *   type: custom:kokonut-dynamic-text
+ *   entity: sensor.washing_machine_status   # morphs on every change
+ *   text: '{state}'
+ *   mode: morph | decode | cycle
+ *   words: [Home, Away, Night]               # for cycle
+ *   interval: 1800                           # ms per word
+ */
+
+const GLYPHS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789#%&*+=?'
+
+class DynamicText extends TextCard {
+  static tag = 'kokonut-dynamic-text'
+  static cardName = 'Kokonut Dynamic Text'
+  static description = 'Text that morphs, decodes or cycles whenever the value changes.'
+  static sample = 'Dynamic'
+  static form() {
+    return TextCard.textForm([
+      field('mode', sel.choose(['morph', 'decode', 'cycle'])),
+      field('words', sel.text(), 'Words to cycle', null, { selector: { text: { multiple: true } } }),
+      field('interval', sel.number(400, 20000, 100, 'ms'), 'Per word'),
+    ])
+  }
+  static defaults() { return { ...TextCard.defaults(), mode: 'morph', interval: 1800 } }
+  static getStubConfig() { return { mode: 'cycle', words: ['Home', 'Away', 'Night', 'Vacation'] } }
+  textCss() {
+    return `.line { position: relative; display: inline-block; white-space: pre; }
+.ch { display: inline-block; white-space: pre; will-change: transform, opacity; }
+.decode { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: 0; }`
+  }
+  body() { return '<span class="line"></span>' }
+  setup() {
+    if (this.config.mode === 'cycle') {
+      const words = (this.config.words || []).map(String)
+      if (words.length) {
+        let i = 0
+        this.value = () => words[i % words.length]
+        const tick = () => { i++; this.update(); this.timer = setTimeout(tick, Number(this.config.interval) || 1800) }
+        this.timer = setTimeout(tick, (Number(this.config.interval) || 1800) * 1.6)
+      }
+    }
+  }
+  disconnected() { clearTimeout(this.timer); clearInterval(this.dec) }
+
+  show(text, first) {
+    const line = this.$('.line')
+    if (first || reducedMotion()) { line.className = `line${this.config.mode === 'decode' ? ' decode' : ''}`; line.innerHTML = [...text].map((c) => `<span class="ch">${escapeHtml(c)}</span>`).join(''); return }
+    if (this.config.mode === 'decode') return this.decode(line, text)
+    this.morph(line, text)
+  }
+
+  morph(line, text) {
+    const old = [...line.querySelectorAll('.ch:not(.gone)')]
+    const from = old.map((el) => ({ el, ch: el.textContent, rect: el.getBoundingClientRect() }))
+    const box = line.getBoundingClientRect()
+    // Pair new letters with the nearest unused old copy of the same letter.
+    const used = new Set(), next = []
+    for (const ch of text) {
+      const m = from.find((f) => !used.has(f) && f.ch === ch && ch !== ' ')
+      if (m) used.add(m)
+      next.push({ ch, from: m })
+    }
+    line.innerHTML = ''
+    const els = next.map(({ ch }) => { const s = document.createElement('span'); s.className = 'ch'; s.textContent = ch; line.append(s); return s })
+    const nbox = line.getBoundingClientRect()
+    next.forEach(({ from: f }, i) => {
+      const el = els[i]
+      if (f) {
+        const r = el.getBoundingClientRect()
+        el.animate([{ transform: `translate(${f.rect.left - r.left}px, ${f.rect.top - r.top}px)` }, { transform: 'none' }], { duration: 520, easing: 'cubic-bezier(.22,1,.36,1)' })
+      } else {
+        el.animate([{ transform: 'translateY(-.6em)', opacity: 0 }, { transform: 'none', opacity: 1 }], { duration: 420, delay: 140 + i * 18, easing: 'cubic-bezier(.34,1.56,.64,1)', fill: 'backwards' })
+      }
+    })
+    // Letters that are no longer needed fall away from where they were.
+    for (const f of from) {
+      if (used.has(f)) continue
+      const g = document.createElement('span'); g.className = 'ch gone'; g.textContent = f.ch
+      g.style.cssText = `position:absolute;left:${f.rect.left - nbox.left}px;top:${f.rect.top - nbox.top}px`
+      line.append(g)
+      g.animate([{ transform: 'none', opacity: 1 }, { transform: `translateY(.9em) rotate(${(Math.random() - 0.5) * 40}deg)`, opacity: 0 }], { duration: 480, easing: 'cubic-bezier(.55,0,1,.45)', fill: 'forwards' }).finished.then(() => g.remove(), () => g.remove())
+    }
+    void box
+  }
+
+  decode(line, text) {
+    clearInterval(this.dec)
+    line.className = 'line decode'
+    const chars = [...text]
+    line.innerHTML = chars.map(() => '<span class="ch"></span>').join('')
+    const cells = [...line.children]
+    let locked = 0, frame = 0
+    this.dec = setInterval(() => {
+      frame++
+      if (frame % 2 === 0 && locked < chars.length) locked++
+      cells.forEach((c, i) => { c.textContent = i < locked || chars[i] === ' ' ? chars[i] : GLYPHS[(Math.random() * GLYPHS.length) | 0] })
+      if (locked >= chars.length) clearInterval(this.dec)
+    }, 40)
+  }
+}
+
+register(DynamicText)
+}
+
+// ---- cards/glitch-text.js
+{
+/**
+ * Kokonut Glitch Text → Lovelace.
+ * Flat text that breaks into hard-shifted bands, with a thin red/cyan split
+ * along the edges during a burst. Bursts every few seconds, on hover/tap, or
+ * only when the value changes.
+ *
+ *   type: custom:kokonut-glitch-text
+ *   entity: alarm_control_panel.home
+ *   text: '{state}'
+ *   trigger: idle | hover | change
+ *   intensity: subtle | medium | strong
+ *   accent: '#ef4444'       # leading channel (the other is cyan)
+ */
+
+const LEVELS = { subtle: { bands: 3, shift: 0.04, split: 1 }, medium: { bands: 5, shift: 0.08, split: 2 }, strong: { bands: 8, shift: 0.16, split: 3 } }
+
+class GlitchText extends TextCard {
+  static tag = 'kokonut-glitch-text'
+  static cardName = 'Kokonut Glitch Text'
+  static description = 'Text that glitches into shifted bands with a red/cyan split.'
+  static sample = 'Signal Text'
+  static form() { return TextCard.textForm([row(field('trigger', sel.choose(['idle', 'hover', 'change']), 'Glitch on'), field('intensity', sel.choose(['subtle', 'medium', 'strong']))), field('accent', sel.text(), 'Leading colour')]) }
+  static defaults() { return { ...TextCard.defaults(), trigger: 'idle', intensity: 'medium' } }
+  static getStubConfig() { return { text: 'Signal Text' } }
+  textCss() {
+    return `.g { position: relative; display: inline-block; }
+.g .l { position: absolute; inset: 0; pointer-events: none; opacity: 0; }
+.g.on .l { opacity: 1; }
+.g .r { color: var(--g-accent, #ef4444); mix-blend-mode: screen; } .g .c { color: #22d3ee; mix-blend-mode: screen; }
+:host(:not([dark])) .g .r, :host(:not([dark])) .g .c { mix-blend-mode: multiply; }`
+  }
+  body() { return '<span class="g"><span class="base"></span><span class="l r" aria-hidden="true"></span><span class="l c" aria-hidden="true"></span></span>' }
+  setup() {
+    if (this.config.accent) this.$('.k-card').style.setProperty('--g-accent', this.config.accent)
+    const g = this.$('.g')
+    if (this.config.trigger === 'hover') { g.addEventListener('pointerenter', () => this.burst()); g.addEventListener('click', () => this.burst()) }
+  }
+  connected() { if (this.config.trigger === 'idle' || !this.config.trigger) this.schedule() }
+  disconnected() { clearTimeout(this.idleT); clearInterval(this.bt) }
+  schedule() { clearTimeout(this.idleT); this.idleT = setTimeout(() => { this.burst(); this.schedule() }, 4000 + Math.random() * 5000) }
+
+  show(text, first) {
+    for (const el of this.$$('.base, .l')) el.textContent = text
+    if (!first) this.burst()
+  }
+  burst() {
+    if (reducedMotion()) return
+    const lv = LEVELS[this.config.intensity] || LEVELS.medium, g = this.$('.g'), base = this.$('.base')
+    const r = this.$('.r'), c = this.$('.c')
+    clearInterval(this.bt)
+    let n = 0
+    g.classList.add('on')
+    this.bt = setInterval(() => {
+      n++
+      const cuts = []
+      for (let i = 0; i < lv.bands; i++) { const top = Math.random() * 100, h = 4 + Math.random() * 18; cuts.push([top, Math.min(100, top + h), (Math.random() - 0.5) * 2 * lv.shift]) }
+      const clip = (k) => `polygon(${cuts.map(([a, b]) => `0% ${a}%, 100% ${a}%, 100% ${b}%, 0% ${b}%, 0% ${a}%`).join(', ')})`
+      const shift = cuts[0][2]
+      base.style.transform = `translateX(${(shift * 0.5).toFixed(3)}em)`
+      r.style.clipPath = clip(); c.style.clipPath = clip()
+      r.style.transform = `translateX(${(shift - lv.split * 0.012).toFixed(3)}em)`
+      c.style.transform = `translateX(${(-shift + lv.split * 0.012).toFixed(3)}em)`
+      if (n > 7) { clearInterval(this.bt); g.classList.remove('on'); base.style.transform = '' }
+    }, 55)
+  }
+}
+
+register(GlitchText)
+}
+
+// ---- cards/extruded-text.js
+{
+/**
+ * Kokonut Extruded Text → Lovelace.
+ * A zinc headline with solid extruded depth, lit by your pointer: the
+ * extrusion swings away from the light. Letters press in like keycaps.
+ *
+ *   type: custom:kokonut-extruded-text
+ *   text: Extruded           # or {state}
+ *   depth: 12                # stacked layers, 6–16
+ *   length: 0.2              # extrusion length in em
+ *   accent: '#f97316'        # deepest layer only
+ *   tap_action: { action: toggle }   # optional: a press runs an action
+ */
+
+class ExtrudedText extends TextCard {
+  static tag = 'kokonut-extruded-text'
+  static cardName = 'Kokonut Extruded Text'
+  static description = 'A 3D headline lit by your pointer; letters press in like keycaps.'
+  static sample = 'Extruded'
+  static form() { return TextCard.textForm([row(field('depth', sel.number(6, 16), 'Layers'), field('length', sel.number(0.05, 0.6, 0.01, 'em'), 'Depth')), field('accent', sel.text(), 'Deepest colour'), field('tap_action', sel.action(), 'Press action')]) }
+  static defaults() { return { ...TextCard.defaults(), size: 64, depth: 12, length: 0.2 } }
+  static getStubConfig() { return { text: 'Extruded' } }
+  textCss() {
+    return `.ex { display: inline-block; font-weight: 800; letter-spacing: -.01em; user-select: none; }
+.lt { display: inline-block; position: relative; white-space: pre; color: var(--tx-color, #e4e4e7); cursor: pointer; transition: transform .12s cubic-bezier(.34,1.56,.64,1), text-shadow .12s; }
+:host(:not([dark])) .lt { color: var(--tx-color, #fafafa); -webkit-text-stroke: .015em #d4d4d8; }
+.lt.down { transition-duration: .05s; }`
+  }
+  body() { return '<span class="ex"></span>' }
+  setup() {
+    this.light = { x: -0.5, y: -1 }
+    this.$('.k-card').addEventListener('pointermove', (e) => {
+      const r = this.$('.ex').getBoundingClientRect()
+      this.light = { x: clamp((e.clientX - (r.left + r.width / 2)) / (r.width / 2 + 60), -1.5, 1.5), y: clamp((e.clientY - (r.top + r.height / 2)) / (r.height / 2 + 60), -1.5, 1.5) }
+      this.shade()
+    })
+    this.$('.k-card').addEventListener('pointerleave', () => { this.light = { x: -0.5, y: -1 }; this.shade() })
+    const ex = this.$('.ex')
+    ex.addEventListener('pointerdown', (e) => { const l = e.target.closest('.lt'); if (l) { l.classList.add('down'); l.dataset.down = '1'; this.shade() } })
+    const up = (e) => { for (const l of this.$$('.lt.down')) { l.classList.remove('down'); delete l.dataset.down } this.shade(); if (e.type === 'pointerup' && this.config.tap_action) this.action('tap_action') }
+    ex.addEventListener('pointerup', up); ex.addEventListener('pointerleave', up)
+  }
+  show(text) { this.$('.ex').innerHTML = [...text].map((c) => `<span class="lt">${escapeHtml(c)}</span>`).join(''); this.shade() }
+  shade() {
+    const c = this.config, n = clamp(Math.round(Number(c.depth) || 12), 6, 16), len = Number(c.length) || 0.2
+    const dark = this.hasAttribute('dark')
+    // Extrusion points away from the light.
+    const L = Math.hypot(this.light.x, this.light.y) || 1, dx = -this.light.x / L, dy = -this.light.y / L
+    for (const el of this.$$('.lt')) {
+      const pressed = !!el.dataset.down, depth = pressed ? 0.35 : 1
+      const layers = []
+      for (let i = 1; i <= n; i++) {
+        const t = i / n, k = len * t * depth
+        const shade = dark ? 70 - t * 45 : 212 - t * 90
+        const col = i === n && c.accent ? c.accent : `rgb(${shade},${shade},${shade + 4})`
+        layers.push(`${(dx * k).toFixed(3)}em ${(dy * k).toFixed(3)}em 0 ${col}`)
+      }
+      layers.push(`${(dx * len * 1.6 * depth).toFixed(3)}em ${(dy * len * 1.6 * depth).toFixed(3)}em ${(len * 1.2).toFixed(2)}em rgb(0 0 0/.3)`)
+      el.style.textShadow = layers.join(',')
+      el.style.transform = pressed ? `translate(${(dx * len * 0.65).toFixed(3)}em, ${(dy * len * 0.65).toFixed(3)}em)` : ''
+    }
+  }
+}
+
+register(ExtrudedText)
+}
+
+// ---- cards/plucked-text.js
+{
+/**
+ * Kokonut Plucked Text → Lovelace.
+ * A headline resting on a string you can pluck, strum and let ring. The
+ * string is a damped wave equation; each letter rides the string under it.
+ *
+ *   type: custom:kokonut-plucked-text
+ *   text: Pluck me         # or {state}
+ *   tension: 1
+ */
+
+const N = 80
+
+class PluckedText extends TextCard {
+  static tag = 'kokonut-plucked-text'
+  static cardName = 'Kokonut Plucked Text'
+  static description = 'A headline on a string you can pluck and strum.'
+  static sample = 'Pluck me'
+  static form() { return TextCard.textForm([field('tension', sel.number(0.3, 2, 0.1), 'Tension')]) }
+  static defaults() { return { ...TextCard.defaults(), size: 48, tension: 1 } }
+  static getStubConfig() { return { text: 'Pluck me' } }
+  textCss() {
+    return `.stage { position: relative; padding: .35em 0 .45em; touch-action: pan-y; cursor: grab; user-select: none; }
+.stage:active { cursor: grabbing; }
+.word { position: relative; display: inline-block; white-space: pre; }
+.lt { display: inline-block; white-space: pre; will-change: transform; }
+svg.str { position: absolute; left: 0; width: 100%; height: 3em; top: calc(100% - 1.9em); overflow: visible; pointer-events: none; }
+svg.str path { fill: none; stroke: var(--k-fg-3); stroke-width: 1.5; }`
+  }
+  body() { return '<div class="stage"><span class="word"></span><svg class="str" aria-hidden="true"><path/></svg></div>' }
+  setup() {
+    this.y = new Float32Array(N); this.v = new Float32Array(N); this.grab = -1
+    const st = this.$('.stage')
+    const at = (e) => { const r = st.getBoundingClientRect(); return [clamp((e.clientX - r.left) / r.width, 0, 1), e.clientY - (r.top + r.height - this.restY())] }
+    st.addEventListener('pointerdown', (e) => { const [u, dy] = at(e); this.grab = Math.round(u * (N - 1)); this.hold = dy; st.setPointerCapture(e.pointerId); this.kick() })
+    st.addEventListener('pointermove', (e) => {
+      const [u, dy] = at(e)
+      if (this.grab >= 0) { this.grab = Math.round(u * (N - 1)); this.hold = clamp(dy, -60, 60); this.kick() }
+      else if (e.buttons === 0 && e.pointerType === 'mouse') { const i = Math.round(u * (N - 1)); if (Math.abs(dy) < 12 && i > 0 && i < N - 1) { this.v[i] += (e.movementY || 0) * 0.6; this.kick() } }
+    })
+    const let_go = () => { this.grab = -1; this.kick() }
+    st.addEventListener('pointerup', let_go); st.addEventListener('pointercancel', let_go)
+  }
+  restY() { return this.$('.stage').getBoundingClientRect().height * 0.42 }
+  show(text) { this.$('.word').innerHTML = [...text].map((c) => `<span class="lt">${escapeHtml(c)}</span>`).join(''); this.paint() }
+  kick() {
+    if (this.raf || reducedMotion()) return
+    const step = () => {
+      const k = 0.5 * (Number(this.config.tension) || 1), y = this.y, v = this.v
+      for (let s = 0; s < 3; s++) {
+        if (this.grab > 0 && this.grab < N - 1) { for (let i = 1; i < N - 1; i++) { const d = Math.abs(i - this.grab) / (N / 3); if (d < 1) y[i] += (this.hold * (1 - d) - y[i]) * 0.35 } }
+        for (let i = 1; i < N - 1; i++) v[i] += (y[i - 1] + y[i + 1] - 2 * y[i]) * k
+        for (let i = 1; i < N - 1; i++) { v[i] *= 0.992; y[i] += v[i] * 0.5 }
+      }
+      this.paint()
+      let energy = 0; for (let i = 0; i < N; i++) energy += Math.abs(v[i]) + Math.abs(y[i]) * 0.1
+      this.raf = this.grab >= 0 || energy > 0.6 ? requestAnimationFrame(step) : 0
+      if (!this.raf) { this.y.fill(0); this.v.fill(0); this.paint() }
+    }
+    this.raf = requestAnimationFrame(step)
+  }
+  disconnected() { cancelAnimationFrame(this.raf); this.raf = 0 }
+  paint() {
+    const st = this.$('.stage'), r = st.getBoundingClientRect(), svg = this.$('svg.str')
+    if (!r.width) return
+    const sr = svg.getBoundingClientRect(), base = sr.height / 2
+    let d = ''
+    for (let i = 0; i < N; i++) d += `${i ? 'L' : 'M'}${((i / (N - 1)) * sr.width).toFixed(1)} ${(base + this.y[i]).toFixed(1)}`
+    this.$('svg.str path').setAttribute('d', d)
+    for (const l of this.$$('.lt')) {
+      const lr = l.getBoundingClientRect(), u = (lr.left + lr.width / 2 - r.left) / r.width
+      const f = u * (N - 1), i = clamp(Math.floor(f), 0, N - 2), t = f - i, off = this.y[i] * (1 - t) + this.y[i + 1] * t
+      const slope = (this.y[i + 1] - this.y[i]) / (sr.width / (N - 1))
+      l.style.transform = `translateY(${off.toFixed(2)}px) rotate(${(Math.atan(slope) * 57).toFixed(2)}deg)`
+    }
+  }
+}
+
+register(PluckedText)
+}
+
+// ---- cards/cradle-text.js
+{
+/**
+ * Kokonut Cradle Text → Lovelace.
+ * A headline hung like a Newton's cradle: pull an end letter out and let go,
+ * and the knock clacks through the word to the letter on the other side.
+ *
+ *   type: custom:kokonut-cradle-text
+ *   text: Cradle          # or {state}
+ */
+
+const G = 2200, MAXA = 0.9
+
+class CradleText extends TextCard {
+  static tag = 'kokonut-cradle-text'
+  static cardName = 'Kokonut Cradle Text'
+  static description = "A headline hung like a Newton's cradle: knock a letter and it clacks through."
+  static sample = 'Cradle'
+  static form() { return TextCard.textForm() }
+  static defaults() { return { ...TextCard.defaults(), size: 52 } }
+  static getStubConfig() { return { text: 'Cradle' } }
+  textCss() {
+    return `.rig { position: relative; display: inline-flex; justify-content: center; padding-top: 1.6em; touch-action: none; user-select: none; }
+.rig::before { content: ''; position: absolute; top: 0; left: -.2em; right: -.2em; height: .08em; border-radius: 1em; background: var(--k-fg-3); }
+.bob { position: relative; display: inline-block; white-space: pre; transform-origin: 50% -1.6em; cursor: grab; }
+.bob::before { content: ''; position: absolute; left: 50%; bottom: 100%; width: 1px; height: 1.6em; background: var(--k-fg-3); }
+.bob.sp::before { display: none; }`
+  }
+  body() { return '<div class="rig"></div>' }
+  setup() {
+    const rig = this.$('.rig')
+    rig.addEventListener('pointerdown', (e) => {
+      const b = e.target.closest('.bob'); if (!b) return
+      this.drag = { i: +b.dataset.i }; rig.setPointerCapture(e.pointerId)
+    })
+    rig.addEventListener('pointermove', (e) => {
+      if (!this.drag) return
+      const s = this.state[this.drag.i], el = this.bobs[this.drag.i], rr = rig.getBoundingClientRect()
+      const px = rr.left + el.offsetLeft + el.offsetWidth / 2, py = rr.top
+      s.a = clamp(Math.atan2(e.clientX - px, Math.max(10, e.clientY - py)), -MAXA, MAXA); s.w = 0
+      this.paint(); this.kick()
+    })
+    const up = () => { this.drag = null; this.kick() }
+    rig.addEventListener('pointerup', up); rig.addEventListener('pointercancel', up)
+  }
+  len() { return parseFloat(getComputedStyle(this.$('.rig')).fontSize) * 2.1 }
+  show(text) {
+    this.$('.rig').innerHTML = [...text].map((c, i) => `<span class="bob${c === ' ' ? ' sp' : ''}" data-i="${i}">${escapeHtml(c)}</span>`).join('')
+    this.bobs = this.$$('.bob'); this.state = this.bobs.map(() => ({ a: 0, w: 0 }))
+  }
+  kick() {
+    if (this.raf || reducedMotion()) return
+    let last = performance.now()
+    const step = (now) => {
+      const dt = Math.min(0.03, (now - last) / 1000); last = now
+      const L = this.len(), S = this.state, sub = 8
+      for (let k = 0; k < sub; k++) {
+        const h = dt / sub
+        S.forEach((s, i) => { if (this.drag && this.drag.i === i) return; s.w += (-G / L) * Math.sin(s.a) * h; s.w *= 0.9995; s.a += s.w * h })
+        // Neighbouring bobs touch at rest; a collision swaps their speeds.
+        for (let i = 0; i < S.length - 1; i++) {
+          const a = S[i], b = S[i + 1]
+          if (a.a > b.a + 1e-4) { const m = (a.a + b.a) / 2; a.a = m; b.a = m; if (a.w > b.w) { const t = a.w; a.w = b.w; b.w = t } }
+        }
+      }
+      this.paint()
+      const moving = this.drag || S.some((s) => Math.abs(s.w) > 0.02 || Math.abs(s.a) > 0.004)
+      this.raf = moving ? requestAnimationFrame(step) : 0
+      if (!moving) { S.forEach((s) => { s.a = 0; s.w = 0 }); this.paint() }
+    }
+    this.raf = requestAnimationFrame(step)
+  }
+  disconnected() { cancelAnimationFrame(this.raf); this.raf = 0 }
+  paint() { this.bobs.forEach((b, i) => { b.style.transform = `rotate(${(-this.state[i].a * 57.3).toFixed(2)}deg)` }) }
+}
+
+register(CradleText)
+}
+
+// ---- cards/spoiler-text.js
+{
+/**
+ * Kokonut Spoiler Text → Lovelace.
+ * Hides text under drifting specks, like a chat spoiler. A tap blows the
+ * specks away from your finger and reveals the text; it covers itself again
+ * after a while. Handy for a Wi-Fi password or an alarm code on a dashboard.
+ *
+ *   type: custom:kokonut-spoiler-text
+ *   text: 'Guest Wi-Fi: {input_text.guest_wifi}'
+ *   hide_after: 10        # seconds; 0 keeps it revealed
+ */
+
+class SpoilerText extends TextCard {
+  static tag = 'kokonut-spoiler-text'
+  static cardName = 'Kokonut Spoiler Text'
+  static description = 'Text hidden under drifting specks; tap to blow them away.'
+  static sample = 'Tap to reveal'
+  static form() { return TextCard.textForm([field('hide_after', sel.number(0, 600, 1, 's'), 'Cover again after', '0 keeps it revealed')]) }
+  static defaults() { return { ...TextCard.defaults(), size: 22, hide_after: 10 } }
+  static getStubConfig() { return { text: 'The code is 4821' } }
+  textCss() {
+    return `.sp { position: relative; display: inline-block; cursor: pointer; padding: .1em .2em; border-radius: .3em; }
+.sp .t { transition: opacity .35s, filter .35s; }
+.sp.hidden .t { opacity: 0; filter: blur(6px); }
+.sp canvas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }`
+  }
+  body() { return '<span class="sp hidden" role="button" tabindex="0" aria-label="Reveal hidden text"><span class="t"></span><canvas aria-hidden="true"></canvas></span>' }
+  setup() {
+    const sp = this.$('.sp')
+    const reveal = (x, y) => { if (sp.classList.contains('hidden')) this.blow(x, y) }
+    sp.addEventListener('click', (e) => { const r = sp.getBoundingClientRect(); reveal(e.clientX - r.left, e.clientY - r.top) })
+    sp.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); const r = sp.getBoundingClientRect(); reveal(r.width / 2, r.height / 2) } })
+    this.ro = new ResizeObserver(() => this.seed()); this.ro.observe(sp)
+  }
+  show(text) { this.$('.t').textContent = text; this.$('.sr').textContent = 'Hidden text'; this.seed() }
+  seed() {
+    const cv = this.$('canvas'), r = cv.getBoundingClientRect(), dpr = Math.min(2, devicePixelRatio || 1)
+    if (!r.width) return
+    cv.width = r.width * dpr; cv.height = r.height * dpr; this.cw = r.width; this.chh = r.height
+    this.ctx = cv.getContext('2d'); this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+    this.specks = Array.from({ length: Math.round(r.width * r.height / 9) }, () => ({ x: Math.random() * r.width, y: Math.random() * r.height, vx: (Math.random() - 0.5) * 8, vy: (Math.random() - 0.5) * 8, a: 0.4 + Math.random() * 0.6, gone: false }))
+    this.kick()
+  }
+  blow(x, y) {
+    for (const s of this.specks) { const dx = s.x - x, dy = s.y - y, d = Math.hypot(dx, dy) || 1; const f = 260 + Math.random() * 220; s.vx = (dx / d) * f; s.vy = (dy / d) * f; s.gone = true }
+    const sp = this.$('.sp'); sp.classList.remove('hidden'); sp.setAttribute('aria-label', 'Hidden text revealed')
+    this.$('.sr').textContent = this.shown
+    clearTimeout(this.hideT)
+    const after = Number(this.config.hide_after ?? 10)
+    if (after > 0) this.hideT = setTimeout(() => { sp.classList.add('hidden'); sp.setAttribute('aria-label', 'Reveal hidden text'); this.$('.sr').textContent = 'Hidden text'; this.seed() }, after * 1000)
+  }
+  kick() {
+    if (this.raf) return
+    let last = performance.now()
+    const step = (now) => {
+      const dt = Math.min(0.05, (now - last) / 1000); last = now
+      const c = this.ctx, fg = this.hasAttribute('dark') ? '244,244,245' : '24,24,27'
+      c.clearRect(0, 0, this.cw, this.chh)
+      let any = false
+      for (const s of this.specks) {
+        if (s.gone) { s.a -= dt * 2.2; if (s.a <= 0) continue } else if (!reducedMotion()) { s.vx += (Math.random() - 0.5) * 30 * dt; s.vy += (Math.random() - 0.5) * 30 * dt; s.vx *= 0.98; s.vy *= 0.98; if (s.x < 0 || s.x > this.cw) s.vx *= -1; if (s.y < 0 || s.y > this.chh) s.vy *= -1 }
+        s.x += s.vx * dt; s.y += s.vy * dt; any = true
+        c.fillStyle = `rgba(${fg},${Math.max(0, s.a).toFixed(2)})`; c.fillRect(s.x, s.y, 1.3, 1.3)
+      }
+      this.raf = any && this.isConnected && !reducedMotion() ? requestAnimationFrame(step) : 0
+    }
+    this.raf = requestAnimationFrame(step)
+  }
+  disconnected() { cancelAnimationFrame(this.raf); this.raf = 0; clearTimeout(this.hideT); this.ro && this.ro.disconnect() }
+}
+
+register(SpoilerText)
+}
+
+// ---- cards/marker-text.js
+{
+/**
+ * Kokonut Marker Text → Lovelace.
+ * Text with hand-drawn marks that draw themselves in reading order when the
+ * card scrolls into view (and again when the value changes).
+ *
+ *   type: custom:kokonut-marker-text
+ *   text: 'Bins go out ==tonight==. The ((recycling)) is __full__, not ~~empty~~. [[{sensor.bin_days}]]'
+ *   marker: '#facc15'        # highlight colour; lines use the pen colour
+ *   pen: '#ef4444'
+ *
+ * Marks: ==highlight==  __underline__  ((circle))  [[box]]  ~~strike~~
+ */
+
+const MARKS = [['==', 'hl'], ['__', 'ul'], ['((', 'ci', '))'], ['[[', 'bx', ']]'], ['~~', 'st']]
+
+class MarkerText extends TextCard {
+  static tag = 'kokonut-marker-text'
+  static cardName = 'Kokonut Marker Text'
+  static description = 'Text with hand-drawn highlights, underlines, circles, boxes and strikes.'
+  static sample = 'Mark ==this== and ((that))'
+  static form() { return TextCard.textForm([row(field('marker', sel.text(), 'Highlight colour'), field('pen', sel.text(), 'Pen colour'))]) }
+  static defaults() { return { ...TextCard.defaults(), size: 28, marker: '#fde047', pen: '#ef4444' } }
+  static getStubConfig() { return { text: 'Bins go out ==tonight==, the ((green)) one is __full__.' } }
+  textCss() {
+    return `.mk { position: relative; display: inline-block; max-width: 100%; line-height: 1.5; }
+.m { position: relative; white-space: pre-wrap; }
+svg.ink { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+svg.ink path { fill: none; stroke-linecap: round; stroke-linejoin: round; }
+.hl-under { mix-blend-mode: multiply; } :host([dark]) .hl-under { mix-blend-mode: screen; opacity: .55; }`
+  }
+  body() { return '<span class="mk"></span>' }
+  setup() {
+    this.io = new IntersectionObserver(([e]) => { if (e.isIntersecting && !this.drawn) this.draw() }, { threshold: 0.4 })
+    this.io.observe(this)
+  }
+  disconnected() { this.io && this.io.disconnect() }
+  parse(text) {
+    // Split into plain runs and marked runs.
+    const out = []; let s = text
+    while (s.length) {
+      let best = null
+      for (const [open, kind, close = open] of MARKS) { const i = s.indexOf(open); if (i >= 0 && (!best || i < best.i)) { const j = s.indexOf(close, i + open.length); if (j > i) best = { i, j, open, close, kind } } }
+      if (!best) { out.push({ t: s }); break }
+      if (best.i) out.push({ t: s.slice(0, best.i) })
+      out.push({ t: s.slice(best.i + best.open.length, best.j), kind: best.kind })
+      s = s.slice(best.j + best.close.length)
+    }
+    return out
+  }
+  show(text) {
+    const parts = this.parse(text)
+    this.$('.mk').innerHTML = parts.map((p) => (p.kind ? `<span class="m" data-k="${p.kind}">${escapeHtml(p.t)}</span>` : escapeHtml(p.t))).join('') + '<svg class="ink" aria-hidden="true"></svg>'
+    this.$('.sr').textContent = parts.map((p) => p.t).join('')
+    this.drawn = false
+    if (this.isConnected && this.getBoundingClientRect().top < innerHeight) requestAnimationFrame(() => this.draw())
+  }
+  draw() {
+    this.drawn = true
+    const svg = this.$('svg.ink'), box = this.$('.mk').getBoundingClientRect(), r = seeded(17)
+    const j = (v, a = 2) => v + (r() - 0.5) * a
+    const c = this.config
+    let html = '', order = 0
+    for (const el of this.$$('.m')) {
+      for (const q of el.getClientRects()) {
+        const x = q.left - box.left, y = q.top - box.top, w = q.width, h = q.height
+        let d = '', stroke = c.pen, width = 2.2, cls = ''
+        switch (el.dataset.k) {
+          case 'hl': d = `M${j(x - 3)} ${j(y + h * 0.6)} C${x + w * 0.3} ${j(y + h * 0.55)} ${x + w * 0.7} ${j(y + h * 0.65)} ${j(x + w + 3)} ${j(y + h * 0.58)}`; stroke = c.marker; width = h * 0.75; cls = 'hl-under'; break
+          case 'ul': d = `M${j(x - 2)} ${j(y + h * 0.95)} Q${x + w / 2} ${j(y + h * 1.05, 4)} ${j(x + w + 2)} ${j(y + h * 0.92)}`; break
+          case 'st': d = `M${j(x - 3)} ${j(y + h * 0.55)} L${j(x + w + 3)} ${j(y + h * 0.5)}`; break
+          case 'bx': d = `M${j(x - 4)} ${j(y)} L${j(x + w + 4)} ${j(y - 1)} L${j(x + w + 5)} ${j(y + h + 1)} L${j(x - 3)} ${j(y + h + 2)} Z`; width = 1.8; break
+          case 'ci': { const cx = x + w / 2, cy = y + h / 2, rx = w / 2 + 10, ry = h / 2 + 5; d = `M${cx + rx} ${cy}`; for (let a = 0.3; a <= Math.PI * 2 + 0.6; a += 0.3) d += ` L${j(cx + Math.cos(a) * rx * (1 + a * 0.01), 1.5)} ${j(cy + Math.sin(a) * ry, 1.5)}`; break }
+        }
+        html += `<path class="${cls}" d="${d}" stroke="${escapeHtml(stroke)}" stroke-width="${width.toFixed(1)}" data-o="${order++}"/>`
+      }
+    }
+    svg.innerHTML = html
+    // Highlights sit under the text, pens over it.
+    for (const p of svg.querySelectorAll('path')) {
+      const len = p.getTotalLength(), delay = +p.dataset.o * 260
+      if (reducedMotion()) continue
+      p.style.strokeDasharray = `${len}`; p.style.strokeDashoffset = `${len}`
+      p.animate([{ strokeDashoffset: len }, { strokeDashoffset: 0 }], { duration: 420, delay, easing: 'cubic-bezier(.65,0,.35,1)', fill: 'forwards' })
+    }
+    svg.style.zIndex = '0'; for (const m of this.$$('.m')) m.style.zIndex = '1'
+  }
+}
+
+register(MarkerText)
+}
+
+// ---- cards/shadow-text.js
+{
+/**
+ * Kokonut Shadow Text → Lovelace.
+ * Each letter casts a long, soft shadow whose direction follows the clock,
+ * like a sundial: long to the west in the morning, short at noon, long to the
+ * east in the evening. Bring your pointer close and the letters behave like a
+ * lamp lights them instead. With `sun: sun.sun` it follows the real sun.
+ *
+ *   type: custom:kokonut-shadow-text
+ *   text: '{sensor.time}'
+ *   sun: sun.sun            # optional: use the sun's azimuth and elevation
+ */
+
+class ShadowText extends TextCard {
+  static tag = 'kokonut-shadow-text'
+  static cardName = 'Kokonut Shadow Text'
+  static description = 'A headline whose long shadows follow the time of day, like a sundial.'
+  static sample = 'Sundial'
+  static form() { return TextCard.textForm([field('sun', sel.entity('sun'), 'Sun', 'Use the real sun position instead of the clock')]) }
+  static defaults() { return { ...TextCard.defaults(), size: 56 } }
+  static getStubConfig(hass) { return { text: 'Sundial', ...(hass && hass.states['sun.sun'] ? { sun: 'sun.sun' } : {}) } }
+  watched() { return [...super.watched(), this.config.sun].filter(Boolean) }
+  textCss() { return '.sh { display: inline-block; font-weight: 800; } .lt { display: inline-block; white-space: pre; transition: text-shadow .25s linear; }' }
+  body() { return '<span class="sh"></span>' }
+  setup() {
+    const card = this.$('.k-card')
+    card.addEventListener('pointermove', (e) => { this.lamp = { x: e.clientX, y: e.clientY }; this.paint() })
+    card.addEventListener('pointerleave', () => { this.lamp = null; this.paint() })
+  }
+  connected() { clearInterval(this.iv); this.iv = setInterval(() => this.paint(), 60000) }
+  disconnected() { clearInterval(this.iv) }
+  show(text) { this.$('.sh').innerHTML = [...text].map((c) => `<span class="lt">${escapeHtml(c)}</span>`).join(''); this.paint() }
+  update(old) { super.update(old); this.paint() }
+
+  /** Sun direction: azimuth (0 = north, 90 = east) and elevation in degrees. */
+  sunPos() {
+    const s = this.config.sun && this.hass && this.hass.states[this.config.sun]
+    if (s && s.attributes.azimuth != null) return { az: s.attributes.azimuth, el: s.attributes.elevation }
+    const d = new Date(), h = d.getHours() + d.getMinutes() / 60
+    return { az: 90 + ((h - 6) / 12) * 180, el: 60 * Math.sin(((h - 6) / 12) * Math.PI) }
+  }
+  paint() {
+    const els = this.$$('.lt'); if (!els.length) return
+    const dark = this.hasAttribute('dark'), col = dark ? '0 0 0' : '24 24 27'
+    if (this.lamp) {
+      for (const el of els) {
+        const r = el.getBoundingClientRect(), dx = r.left + r.width / 2 - this.lamp.x, dy = r.top + r.height / 2 - this.lamp.y
+        const d = Math.hypot(dx, dy) || 1, len = clamp(1800 / d, 2, 40)
+        el.style.textShadow = this.trail(dx / d, dy / d, len, col)
+      }
+      return
+    }
+    const { az, el: elev } = this.sunPos()
+    if (elev <= 0) { for (const e of els) e.style.textShadow = `0 0 .35em rgb(${dark ? '96 165 250' : '59 130 246'}/.35)`; return }
+    // Shadows point away from the sun: east sun throws them west (left).
+    const a = ((az + 180) * Math.PI) / 180, dx = Math.sin(a), dy = 0.35 + 0.25 * Math.cos(a)
+    const len = clamp(36 / Math.tan((Math.max(elev, 6) * Math.PI) / 180), 3, 60)
+    const t = this.trail(dx, dy, len, col)
+    for (const e of els) e.style.textShadow = t
+  }
+  trail(dx, dy, len, col) {
+    const steps = 14, out = []
+    for (let i = 1; i <= steps; i++) { const k = (i / steps) * len; out.push(`${(dx * k).toFixed(1)}px ${(dy * k).toFixed(1)}px ${(i * 0.4).toFixed(1)}px rgb(${col}/${(0.16 * (1 - i / steps) + 0.02).toFixed(3)})`) }
+    return out.join(',')
+  }
+}
+
+register(ShadowText)
+}
+
+// ---- cards/v0-button.js
+{
+/**
+ * Kokonut V0 Button → Lovelace.
+ * The original opens a component in an external editor. Here it is the same
+ * crisp black pill with an outbound arrow, opening any link or running any
+ * action: a router page, a NAS, a camera app.
+ *
+ *   type: custom:kokonut-v0-button
+ *   name: Open router
+ *   url: http://192.168.1.1        # shortcut for tap_action: url
+ *   tap_action: { action: navigate, navigation_path: /lovelace/cameras }
+ */
+
+const ARROW = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7"/><path d="M7 7h10v10"/></svg>'
+
+class V0Button extends KokoCard {
+  static tag = 'kokonut-v0-button'
+  static cardName = 'Kokonut V0 Button'
+  static description = 'A crisp black pill that opens a link or runs an action.'
+  static form() { return buttonForm([field('url', sel.text(), 'Link', 'Opens in a new tab; or use a tap action')]) }
+  static defaults() { return { name: 'Open' } }
+  static getStubConfig() { return { name: 'Open Home Assistant docs', url: 'https://www.home-assistant.io' } }
+  css() {
+    return `.k-card { padding: 12px; display: flex; justify-content: center; }
+:host([plain]) .k-card { padding: 0; }
+button { display: inline-flex; align-items: center; gap: 8px; height: 36px; padding: 0 14px 0 12px; border-radius: 999px; border: 1px solid #27272a; background: #09090b; color: #fafafa; font: 500 14px/1 inherit; cursor: pointer; transition: transform .15s cubic-bezier(.34,1.56,.64,1), background .15s; }
+button:hover { background: #18181b; } button:active { transform: scale(.96); }
+:host([dark]) button { background: #fafafa; color: #09090b; border-color: #e4e4e7; } :host([dark]) button:hover { background: #fff; }
+.arrow { display: inline-flex; transition: transform .2s cubic-bezier(.34,1.56,.64,1); } button:hover .arrow { transform: translate(2px, -2px); }
+button:focus-visible { outline: 2px solid var(--k-accent); outline-offset: 2px; }`
+  }
+  render() {
+    const c = this.config
+    return `<div class="k-card"><button type="button">${c.icon ? icon(c.icon, 16) : ''}<span>${escapeHtml(c.name)}</span><span class="arrow">${ARROW}</span></button></div>`
+  }
+  build() {
+    this.$('button').addEventListener('click', () => {
+      haptic()
+      const c = this.config
+      if (!c.tap_action && c.url) window.open(c.url, '_blank', 'noopener')
+      else this.press()
+    })
+  }
+  update() {}
+  getGridOptions() { return { columns: 6, rows: 1, min_columns: 3 } }
+}
+
+register(V0Button)
+}
+
+// ---- cards/gradient-button.js
+{
+/**
+ * Kokonut Gradient Button → Lovelace.
+ * A layered button with a gradient border and a soft inner glow, in emerald,
+ * purple or orange. The glow brightens while the entity is on.
+ *
+ *   type: custom:kokonut-gradient-button
+ *   entity: light.living_room
+ *   name: Living room
+ *   icon: mdi:sofa
+ *   variant: emerald | purple | orange
+ */
+
+const THEMES = {
+  emerald: ['#10b981', '#34d399', '#065f46', '#a7f3d0'],
+  purple: ['#8b5cf6', '#c084fc', '#4c1d95', '#ddd6fe'],
+  orange: ['#f97316', '#fbbf24', '#7c2d12', '#fed7aa'],
+}
+
+class GradientButton extends KokoCard {
+  static tag = 'kokonut-gradient-button'
+  static cardName = 'Kokonut Gradient Button'
+  static description = 'A gradient-bordered button with a soft inner glow that lights up when on.'
+  static form() { return buttonForm([field('variant', sel.choose(['emerald', 'purple', 'orange']), 'Colour')]) }
+  static defaults() { return { name: 'Welcome', variant: 'emerald' } }
+  static getStubConfig(hass) { const e = hass && Object.keys(hass.states).find((x) => x.startsWith('light.')); return e ? { entity: e, variant: 'emerald' } : { name: 'Welcome' } }
+  css() {
+    return `.k-card { padding: 12px; display: flex; justify-content: center; }
+:host([plain]) .k-card { padding: 0; }
+button { position: relative; isolation: isolate; display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-width: 140px; height: 44px; padding: 0 20px; border: 0; border-radius: 12px; cursor: pointer; font: 600 14px/1 inherit; color: var(--g4); background: transparent; transition: transform .15s cubic-bezier(.34,1.56,.64,1); }
+:host(:not([dark])) button { color: var(--g3); }
+button::before { content: ''; position: absolute; inset: 0; z-index: -2; border-radius: 12px; padding: 1.5px; background: linear-gradient(135deg, var(--g1), var(--g2), var(--g1)); -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor; mask-composite: exclude; }
+button::after { content: ''; position: absolute; inset: 1.5px; z-index: -1; border-radius: 10.5px; background: radial-gradient(120% 140% at 50% 120%, color-mix(in srgb, var(--g1) calc(var(--glow) * 1%), transparent), transparent 70%), var(--k-bg); transition: background .3s; }
+button:hover { --glow: calc(var(--base) + 15); } button:active { transform: scale(.96); }
+button:focus-visible { outline: 2px solid var(--g1); outline-offset: 3px; }
+.k-card { --glow: var(--base); }`
+  }
+  render() { return '<div class="k-card"><button type="button"><span class="ic"></span><span class="lb"></span></button></div>' }
+  build() {
+    const t = THEMES[this.config.variant] || THEMES.emerald, box = this.$('.k-card')
+    ;['--g1', '--g2', '--g3', '--g4'].forEach((k, i) => box.style.setProperty(k, t[i]))
+    this.$('button').addEventListener('click', () => { haptic(); this.press() })
+    this.update()
+  }
+  update() {
+    const c = this.config, st = this.stateObj, on = isActive(st)
+    this.$('.ic').innerHTML = c.icon ? icon(c.icon, 18) : ''
+    this.$('.lb').textContent = c.name || (st && st.attributes.friendly_name) || 'Welcome'
+    this.$('.k-card').style.setProperty('--base', on ? '55' : '22')
+    this.$('button').setAttribute('aria-pressed', String(on))
+  }
+  getGridOptions() { return { columns: 6, rows: 1, min_columns: 3 } }
+}
+
+register(GradientButton)
+void escapeHtml
+}
+
+// ---- cards/magnet-button.js
+{
+/**
+ * Kokonut Magnet Button → Lovelace.
+ * A button in a field of iron filings. The filings line up along the button's
+ * magnetic field and tilt towards your pointer as it comes near.
+ *
+ *   type: custom:kokonut-magnet-button
+ *   entity: script.movie_night
+ *   name: Movie night
+ *   density: 1        # 1 ≈ one filing every 12 px
+ *   radius: 64        # how far the field reaches past the button
+ */
+
+class MagnetButton extends KokoCard {
+  static tag = 'kokonut-magnet-button'
+  static cardName = 'Kokonut Magnet Button'
+  static description = 'A button in a field of iron filings that tilt towards your pointer.'
+  static form() { return buttonForm([row(field('density', sel.number(0.5, 3, 0.1), 'Filings'), field('radius', sel.number(24, 160, 1, 'px'), 'Field reach'))]) }
+  static defaults() { return { name: 'Attract', density: 1, radius: 64 } }
+  static getStubConfig(hass) { const e = hass && Object.keys(hass.states).find((x) => x.startsWith('script.') || x.startsWith('scene.')); return e ? { entity: e } : { name: 'Attract' } }
+  css() {
+    return `.k-card { position: relative; padding: 28px 12px; display: grid; place-items: center; min-height: 150px; box-sizing: border-box; }
+canvas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+button { position: relative; display: inline-flex; align-items: center; gap: 8px; height: 42px; padding: 0 20px; border-radius: 10px; border: 0; cursor: pointer; font: 600 14px/1 inherit; background: #18181b; color: #fafafa; box-shadow: 0 1px 2px rgb(0 0 0/.2); transition: transform .15s cubic-bezier(.34,1.56,.64,1); }
+:host([dark]) button { background: #fafafa; color: #18181b; }
+button:active { transform: scale(.96); } button:focus-visible { outline: 2px solid var(--k-accent); outline-offset: 3px; }`
+  }
+  render() { return `<div class="k-card"><canvas aria-hidden="true"></canvas><button type="button">${this.config.icon ? icon(this.config.icon, 16) : ''}<span class="lb"></span></button></div>` }
+  build() {
+    this.cv = this.$('canvas'); this.ctx = this.cv.getContext('2d'); this.ptr = { x: -1e4, y: -1e4, a: 0 }; this.tilt = 0
+    const card = this.$('.k-card')
+    card.addEventListener('pointermove', (e) => { const r = this.cv.getBoundingClientRect(); this.ptr.x = e.clientX - r.left; this.ptr.y = e.clientY - r.top; this.ptr.on = true; this.kick() })
+    card.addEventListener('pointerleave', () => { this.ptr.on = false; this.kick() })
+    this.$('button').addEventListener('click', () => { haptic(); this.press() })
+    this.ro = new ResizeObserver(() => this.layout()); this.ro.observe(card)
+  }
+  update() { const st = this.stateObj; this.$('.lb').textContent = this.config.name || (st && st.attributes.friendly_name) || 'Attract' }
+  layout() {
+    const r = this.cv.getBoundingClientRect(), dpr = Math.min(2, devicePixelRatio || 1)
+    if (!r.width) return
+    this.cv.width = r.width * dpr; this.cv.height = r.height * dpr; this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+    const b = this.$('button').getBoundingClientRect(), R = Number(this.config.radius) || 64
+    this.btn = { x: b.left - r.left, y: b.top - r.top, w: b.width, h: b.height }
+    const gap = 12 / (Number(this.config.density) || 1)
+    this.filings = []
+    for (let y = gap / 2; y < r.height; y += gap) for (let x = gap / 2; x < r.width; x += gap) {
+      const dx = Math.max(this.btn.x - x, 0, x - (this.btn.x + this.btn.w)), dy = Math.max(this.btn.y - y, 0, y - (this.btn.y + this.btn.h)), d = Math.hypot(dx, dy)
+      if (d > 4 && d < R) this.filings.push({ x, y, d, a: 0 })
+    }
+    this.R = R; this.w = r.width; this.h = r.height; this.draw()
+  }
+  /** Field of a bar magnet along the button: north pole left, south right. */
+  field(x, y) {
+    const b = this.btn, cy = b.y + b.h / 2, n = [b.x + 6, cy], s = [b.x + b.w - 6, cy]
+    let fx = 0, fy = 0
+    for (const [px, py, sign] of [[n[0], n[1], 1], [s[0], s[1], -1]]) { const dx = x - px, dy = y - py, d3 = Math.max(60, Math.hypot(dx, dy) ** 3); fx += (sign * dx) / d3; fy += (sign * dy) / d3 }
+    return Math.atan2(fy, fx)
+  }
+  kick() {
+    if (this.raf) return
+    const step = () => {
+      this.tilt += ((this.ptr.on ? 1 : 0) - this.tilt) * 0.12
+      this.draw()
+      this.raf = Math.abs(this.tilt - (this.ptr.on ? 1 : 0)) > 0.01 || this.ptr.on ? requestAnimationFrame(step) : 0
+    }
+    this.raf = reducedMotion() ? 0 : requestAnimationFrame(step)
+    if (reducedMotion()) this.draw()
+  }
+  draw() {
+    const c = this.ctx; if (!this.filings) return
+    c.clearRect(0, 0, this.w, this.h)
+    c.strokeStyle = this.hasAttribute('dark') ? 'rgba(228,228,231,.55)' : 'rgba(39,39,42,.5)'; c.lineCap = 'round'; c.lineWidth = 1.4
+    c.beginPath()
+    for (const f of this.filings) {
+      let a = this.field(f.x, f.y)
+      if (this.tilt > 0.01) {
+        const dx = this.ptr.x - f.x, dy = this.ptr.y - f.y, d = Math.hypot(dx, dy), k = Math.max(0, 1 - d / 120) * this.tilt
+        if (k > 0) { const pa = Math.atan2(dy, dx); let diff = ((pa - a + Math.PI * 3) % (Math.PI * 2)) - Math.PI; if (Math.abs(diff) > Math.PI / 2) diff -= Math.sign(diff) * Math.PI; a += diff * k }
+      }
+      const L = 3.5 * (1 - f.d / this.R) + 1.5, ca = Math.cos(a) * L, sa = Math.sin(a) * L
+      c.moveTo(f.x - ca, f.y - sa); c.lineTo(f.x + ca, f.y + sa)
+    }
+    c.stroke()
+  }
+  disconnected() { cancelAnimationFrame(this.raf); this.raf = 0; this.ro && this.ro.disconnect() }
+  getGridOptions() { return { columns: 6, rows: 3, min_columns: 4 } }
+}
+
+register(MagnetButton)
+void escapeHtml
+}
+
+// ---- cards/command-button.js
+{
+/**
+ * Kokonut Command Button → Lovelace.
+ * A button that shows its keyboard shortcut as keycaps. Pressing the real keys
+ * sinks the matching caps and runs the action, so a wall tablet with a
+ * keyboard (or your desktop) gets real shortcuts.
+ *
+ *   type: custom:kokonut-command-button
+ *   name: All lights off
+ *   shortcut: mod+shift+l       # mod = ⌘ on Mac, Ctrl elsewhere
+ *   global: true                # listen on the whole page
+ *   tap_action: { action: perform-action, perform_action: light.turn_off, target: { entity_id: all } }
+ */
+
+const MAC = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent)
+const CAP = { mod: MAC ? '⌘' : 'Ctrl', ctrl: MAC ? '⌃' : 'Ctrl', alt: MAC ? '⌥' : 'Alt', shift: '⇧', enter: '↵', space: 'Space', escape: 'Esc' }
+
+class CommandButton extends KokoCard {
+  static tag = 'kokonut-command-button'
+  static cardName = 'Kokonut Command Button'
+  static description = 'A button with its keyboard shortcut as keycaps; the real keys press it.'
+  static form() { return buttonForm([field('shortcut', sel.text(), 'Shortcut', 'e.g. mod+k, mod+shift+l, alt+1'), field('global', sel.bool(), 'Whole page', 'Listen even when the card is not focused')]) }
+  static defaults() { return { name: 'Search', shortcut: 'mod+k', global: true } }
+  static getStubConfig() { return { name: 'Search', shortcut: 'mod+k', tap_action: { action: 'none' } } }
+  css() {
+    return `.k-card { padding: 12px; display: flex; justify-content: center; }
+:host([plain]) .k-card { padding: 0; }
+button { display: inline-flex; align-items: center; gap: 10px; height: 40px; padding: 0 8px 0 14px; border-radius: 10px; border: 1px solid var(--k-line); background: var(--k-raised); color: var(--k-fg); font: 500 14px/1 inherit; cursor: pointer; box-shadow: var(--k-shadow); transition: transform .12s; }
+:host([dark]) button { background: #18181b; border-color: #27272a; }
+button:active { transform: scale(.98); } button:focus-visible { outline: 2px solid var(--k-accent); outline-offset: 2px; }
+.caps { display: inline-flex; gap: 4px; }
+kbd { display: inline-grid; place-items: center; min-width: 22px; height: 22px; padding: 0 5px; box-sizing: border-box; border-radius: 6px; font: 600 11px/1 ui-sans-serif, system-ui; color: var(--k-fg-2); background: var(--k-sunken); box-shadow: inset 0 -2px 0 var(--k-line), 0 1px 0 rgb(0 0 0/.06); transition: transform .08s, box-shadow .08s; }
+:host([dark]) kbd { background: #27272a; box-shadow: inset 0 -2px 0 #09090b; }
+kbd.down { transform: translateY(1.5px); box-shadow: inset 0 0 0 var(--k-line); }`
+  }
+  keys() { return String(this.config.shortcut || 'mod+k').toLowerCase().split('+').map((k) => k.trim()).filter(Boolean) }
+  render() {
+    const c = this.config
+    return `<div class="k-card"><button type="button" aria-keyshortcuts="${escapeHtml(this.keys().join('+'))}">${c.icon ? icon(c.icon, 16) : ''}<span>${escapeHtml(c.name)}</span><span class="caps">${this.keys().map((k) => `<kbd data-k="${escapeHtml(k)}">${escapeHtml(CAP[k] || k.toUpperCase())}</kbd>`).join('')}</span></button></div>`
+  }
+  build() {
+    this.$('button').addEventListener('click', () => { haptic(); this.press() })
+    this.onKey = (e) => this.key(e, true); this.offKey = (e) => this.key(e, false)
+  }
+  connected() { window.addEventListener('keydown', this.onKey, true); window.addEventListener('keyup', this.offKey, true) }
+  disconnected() { window.removeEventListener('keydown', this.onKey, true); window.removeEventListener('keyup', this.offKey, true) }
+  update() {}
+  key(e, down) {
+    const keys = this.keys(), main = keys.find((k) => !['mod', 'ctrl', 'alt', 'shift'].includes(k))
+    const mods = { mod: MAC ? e.metaKey : e.ctrlKey, ctrl: e.ctrlKey, alt: e.altKey, shift: e.shiftKey }
+    for (const kbd of this.$$('kbd')) {
+      const k = kbd.dataset.k
+      const held = k in mods ? mods[k] && down : down && e.key && e.key.toLowerCase() === k
+      if (k in mods) kbd.classList.toggle('down', !!(k === 'mod' ? (MAC ? e.metaKey : e.ctrlKey) : mods[k]) && down)
+      else if (e.key && e.key.toLowerCase() === k) kbd.classList.toggle('down', !!held)
+    }
+    if (!down || !main || e.repeat) return
+    if (!this.config.global && !this.matches(':focus-within')) return
+    const path = e.composedPath ? e.composedPath() : []
+    const typing = path.some((n) => n && (n.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(n.tagName)))
+    const hasMod = keys.some((k) => ['mod', 'ctrl', 'alt'].includes(k))
+    if (typing && !hasMod) return
+    const ok = e.key.toLowerCase() === main && ['mod', 'ctrl', 'alt', 'shift'].every((m) => keys.includes(m) === !!mods[m] || (m === 'ctrl' && keys.includes('mod') && !MAC))
+    if (!ok) return
+    e.preventDefault(); e.stopPropagation()
+    haptic(); this.press()
+  }
+  getGridOptions() { return { columns: 6, rows: 1, min_columns: 4 } }
+}
+
+register(CommandButton)
+}
+
+// ---- cards/slide-text-button.js
+{
+/**
+ * Kokonut Slide Text Button → Lovelace.
+ * A link button whose label slides up on hover to reveal another line. It
+ * fades and slides in when it appears. On touch the second line shows while
+ * pressed.
+ *
+ *   type: custom:kokonut-slide-text-button
+ *   name: Cameras
+ *   hover_text: '{camera.front_door.name} and 2 more'
+ *   variant: default | ghost
+ *   navigation_path: /lovelace/cameras     # shortcut for a navigate action
+ */
+
+class SlideTextButton extends KokoCard {
+  static tag = 'kokonut-slide-text-button'
+  static cardName = 'Kokonut Slide Text Button'
+  static description = 'A link button whose label slides to reveal a second line.'
+  static form() { return buttonForm([field('hover_text', sel.text(), 'Second line', 'Supports {state} and {sensor.x}'), row(field('variant', sel.choose(['default', 'ghost']), 'Style'), field('animate_in', sel.bool(), 'Animate in')), field('navigation_path', sel.text(), 'Go to', 'e.g. /lovelace/cameras')]) }
+  static defaults() { return { name: 'Browse', variant: 'default', animate_in: true } }
+  static getStubConfig() { return { name: 'Cameras', hover_text: 'Open the cameras view', navigation_path: '/lovelace/cameras' } }
+  watched() { return [this.config.entity, ...templateEntities(this.config.name), ...templateEntities(this.config.hover_text)].filter(Boolean) }
+  css() {
+    return `.k-card { padding: 12px; display: flex; justify-content: center; }
+:host([plain]) .k-card { padding: 0; }
+a { display: inline-flex; align-items: center; gap: 8px; height: 40px; padding: 0 18px; border-radius: 10px; font: 500 14px/1 inherit; text-decoration: none; cursor: pointer; background: #18181b; color: #fafafa; overflow: hidden; transition: transform .15s; }
+:host([dark]) a { background: #fafafa; color: #18181b; }
+a.ghost { background: transparent; color: var(--k-fg); border: 1px solid var(--k-line); }
+a:active { transform: scale(.97); } a:focus-visible { outline: 2px solid var(--k-accent); outline-offset: 2px; }
+.roll { position: relative; display: block; height: 1.2em; overflow: hidden; }
+.roll span { display: block; line-height: 1.2em; transition: transform .35s cubic-bezier(.22,1,.36,1); white-space: nowrap; }
+a:hover .roll span, a.held .roll span { transform: translateY(-100%); }
+.in { animation: in .5s cubic-bezier(.22,1,.36,1) both; } @keyframes in { from { opacity: 0; transform: translateY(8px) } }
+@media (prefers-reduced-motion: reduce) { .roll span { transition: none } .in { animation: none } }`
+  }
+  render() {
+    const c = this.config
+    return `<div class="k-card"><a class="${c.variant === 'ghost' ? 'ghost' : ''}${c.animate_in !== false ? ' in' : ''}" role="button" tabindex="0">${c.icon ? icon(c.icon, 16) : ''}<span class="roll"><span class="a"></span><span class="b"></span></span></a></div>`
+  }
+  build() {
+    const a = this.$('a')
+    const go = () => { haptic(); const c = this.config; if (!c.tap_action && c.navigation_path) { history.pushState(null, '', c.navigation_path); window.dispatchEvent(new CustomEvent('location-changed', { detail: { replace: false } })) } else this.press() }
+    a.addEventListener('click', go); a.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go() } })
+    a.addEventListener('pointerdown', (e) => { if (e.pointerType !== 'mouse') a.classList.add('held') })
+    for (const ev of ['pointerup', 'pointercancel', 'pointerleave']) a.addEventListener(ev, () => a.classList.remove('held'))
+    if (!this.hass) this.update()
+  }
+  update() {
+    const c = this.config, h = this.hass
+    const top = fillTemplate(h, c.name, c.entity)
+    this.$('.a').textContent = top
+    this.$('.b').textContent = fillTemplate(h, c.hover_text, c.entity) || top
+    this.$('a').setAttribute('aria-label', top)
+  }
+  getGridOptions() { return { columns: 6, rows: 1, min_columns: 3 } }
+}
+
+register(SlideTextButton)
+}
+
+// ---- cards/tear-button.js
+{
+/**
+ * Kokonut Tear Button → Lovelace.
+ * A ticket with a perforated stub. Drag the stub away (or keep pressing the
+ * button) and it tears hole by hole; once it is off, the action runs. Good
+ * for things you should not trigger by accident: "Open gate", "Arm alarm".
+ *
+ *   type: custom:kokonut-tear-button
+ *   entity: lock.front_gate
+ *   name: Open the gate
+ *   stub: Tear to confirm
+ *   holes: 7
+ */
+
+class TearButton extends KokoCard {
+  static tag = 'kokonut-tear-button'
+  static cardName = 'Kokonut Tear Button'
+  static description = 'Tear the ticket stub off along the perforation to confirm an action.'
+  static form() { return buttonForm([row(field('stub', sel.text(), 'Stub text'), field('holes', sel.number(4, 14, 1), 'Holes'))]) }
+  static defaults() { return { name: 'Confirm', stub: 'Tear to confirm', holes: 7 } }
+  static getStubConfig(hass) { const e = hass && Object.keys(hass.states).find((x) => x.startsWith('lock.') || x.startsWith('script.')); return e ? { entity: e, name: 'Confirm' } : { name: 'Confirm' } }
+  css() {
+    return `.k-card { padding: 16px; display: grid; place-items: center; overflow: hidden; }
+.ticket { position: relative; display: flex; width: min(100%, 340px); height: 64px; user-select: none; -webkit-user-select: none; touch-action: none; }
+.main, .stub { position: relative; display: flex; align-items: center; gap: 8px; background: #18181b; color: #fafafa; font: 600 14px/1.2 inherit; }
+:host([dark]) .main, :host([dark]) .stub { background: #fafafa; color: #18181b; }
+.main { flex: 1; padding: 0 16px; border-radius: 12px 0 0 12px; }
+.stub { width: 112px; justify-content: center; text-align: center; padding: 0 10px; font-size: 12px; font-weight: 500; border-radius: 0 12px 12px 0; cursor: grab; transform-origin: 0 0; will-change: transform; }
+.stub:active { cursor: grabbing; }
+.perf { position: absolute; left: -1px; top: 0; bottom: 0; width: 2px; display: flex; flex-direction: column; justify-content: space-around; z-index: 2; }
+.perf i { display: block; width: 8px; height: 8px; margin-left: -3px; border-radius: 50%; background: var(--k-bg); transition: transform .15s; }
+.perf i.torn { transform: scaleY(2.2); }
+.notch { position: absolute; left: -9px; width: 18px; height: 18px; border-radius: 50%; background: var(--k-bg); z-index: 3; }
+.notch.t { top: -9px; } .notch.b { bottom: -9px; }
+.done .stub { transition: transform .6s cubic-bezier(.5,0,.75,0), opacity .6s; opacity: 0; }
+.ok { position: absolute; right: 16px; top: 50%; translate: 0 -50%; opacity: 0; transition: opacity .3s .3s; color: #10b981; display: flex; gap: 6px; align-items: center; font: 500 13px/1 inherit; }
+.done .ok { opacity: 1; }
+.k-card { position: relative; }
+.reset { position: absolute; right: 12px; bottom: 2px; font: 500 12px/1 inherit; color: var(--k-fg-3); background: none; border: 0; cursor: pointer; display: none; }
+.done ~ .reset { display: block; }
+.ticket:focus-visible { outline: 2px solid var(--k-accent); outline-offset: 4px; border-radius: 12px; }`
+  }
+  render() {
+    const c = this.config, n = clamp(Number(c.holes) || 7, 4, 14)
+    return `<div class="k-card"><div class="ticket" tabindex="0" role="button" aria-label="${escapeHtml(c.name)}: ${escapeHtml(c.stub)}">
+<div class="main">${c.icon ? icon(c.icon, 18) : ''}<span class="lb">${escapeHtml(c.name)}</span><span class="ok">${icon('mdi:check', 16)}Done</span></div>
+<div class="stub"><span class="notch t"></span><span class="notch b"></span><span class="perf">${'<i></i>'.repeat(n)}</span><span>${escapeHtml(c.stub)}</span></div>
+</div><button class="reset" type="button">Reset</button></div>`
+  }
+  build() {
+    const t = this.$('.ticket'), stub = this.$('.stub'), holes = this.$$('.perf i')
+    this.torn = 0
+    const set = (p) => {
+      p = clamp(p, 0, 1)
+      const k = Math.round(p * holes.length)
+      if (k > this.torn) haptic('light')
+      this.torn = k
+      holes.forEach((h, i) => h.classList.toggle('torn', i < k))
+      // the stub peels from the top: rotate around its top-left corner
+      stub.style.transform = `rotate(${p * 14}deg) translate(${p * 18}px, ${p * 4}px)`
+      if (k >= holes.length) this.finish()
+    }
+    let start = null
+    stub.addEventListener('pointerdown', (e) => { if (this.done) return; start = { x: e.clientX, y: e.clientY }; stub.setPointerCapture(e.pointerId) })
+    stub.addEventListener('pointermove', (e) => { if (!start) return; set(Math.hypot(e.clientX - start.x, e.clientY - start.y) / 110) })
+    const up = () => { if (!start) return; start = null; if (!this.done) { stub.style.transition = 'transform .35s cubic-bezier(.34,1.56,.64,1)'; set(0); setTimeout(() => (stub.style.transition = ''), 360) } }
+    stub.addEventListener('pointerup', up); stub.addEventListener('pointercancel', up)
+    // Tapping the main part tears one hole at a time (accessible, no drag needed)
+    const step = () => { if (!this.done) set((this.torn + 1) / holes.length) }
+    this.$('.main').addEventListener('click', step)
+    t.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); step() } })
+    this.$('.reset').addEventListener('click', () => this.reset())
+    this.set = set
+  }
+  finish() {
+    if (this.done) return
+    this.done = true
+    haptic('success')
+    const t = this.$('.ticket'), stub = this.$('.stub')
+    stub.style.transform = reducedMotion() ? 'translateY(40px)' : 'rotate(38deg) translate(60px, 90px)'
+    t.classList.add('done')
+    this.press()
+    this.timer = setTimeout(() => this.reset(), 4000)
+  }
+  reset() {
+    clearTimeout(this.timer)
+    this.done = false
+    const t = this.$('.ticket'), stub = this.$('.stub')
+    t.classList.remove('done')
+    stub.style.transition = 'transform .4s cubic-bezier(.34,1.56,.64,1), opacity .3s'
+    this.torn = 0; this.$$('.perf i').forEach((h) => h.classList.remove('torn'))
+    stub.style.transform = ''
+    setTimeout(() => (stub.style.transition = ''), 420)
+  }
+  update() { const st = this.stateObj; if (!this.config.name && st) this.$('.lb').textContent = st.attributes.friendly_name }
+  disconnected() { clearTimeout(this.timer) }
+  getGridOptions() { return { columns: 12, rows: 2, min_columns: 6 } }
+}
+
+register(TearButton)
+}
+
+// ---- cards/morph-popover.js
+{
+/**
+ * Kokonut Morph Popover → Lovelace.
+ * A button that morphs into a small panel with a text box. Send the message to
+ * an input_text helper (say, a note on the kitchen display) or to a notify
+ * service (your phone, the TV).
+ *
+ *   type: custom:kokonut-morph-popover
+ *   name: Leave a note
+ *   icon: mdi:note-edit-outline
+ *   entity: input_text.kitchen_note        # value is set to the message
+ *   notify: notify.mobile_app_pixel        # …or send it as a notification
+ *   placeholder: Write something…
+ *   submit_label: Send
+ */
+
+class MorphPopover extends KokoCard {
+  static tag = 'kokonut-morph-popover'
+  static cardName = 'Kokonut Morph Popover'
+  static description = 'A button that morphs into a panel to send a note or notification.'
+  static form() {
+    return [
+      row(field('name', sel.text(), 'Button label'), field('icon', sel.icon())),
+      field('entity', sel.entity(['input_text', 'text']), 'Text helper', 'The message is written here'),
+      field('notify', sel.text(), 'Notify service', 'e.g. notify.mobile_app_phone; optional'),
+      row(field('title', sel.text(), 'Panel title'), field('placeholder', sel.text(), 'Placeholder')),
+      field('submit_label', sel.text(), 'Send label'),
+    ]
+  }
+  static defaults() { return { name: 'Leave a note', icon: 'mdi:note-edit-outline', title: 'New note', placeholder: 'Write something…', submit_label: 'Send' } }
+  static getStubConfig(hass) { const e = hass && Object.keys(hass.states).find((x) => x.startsWith('input_text.')); return e ? { entity: e } : {} }
+  css() {
+    return `.k-card { padding: 12px; display: flex; justify-content: center; min-height: 64px; box-sizing: border-box; }
+.m { position: relative; overflow: hidden; background: var(--k-raised); border: 1px solid var(--k-line); box-shadow: var(--k-shadow); color: var(--k-fg);
+  width: var(--w, 160px); height: var(--h, 40px); border-radius: var(--r, 10px);
+  transition: width .45s cubic-bezier(.22,1,.36,1), height .45s cubic-bezier(.22,1,.36,1), border-radius .45s; }
+.trigger, .panel { position: absolute; inset: 0; transition: opacity .2s, filter .2s, transform .35s cubic-bezier(.22,1,.36,1); }
+.trigger { display: flex; align-items: center; justify-content: center; gap: 8px; border: 0; background: none; color: inherit; font: 500 14px/1 inherit; cursor: pointer; }
+.panel { display: flex; flex-direction: column; gap: 8px; padding: 12px; opacity: 0; pointer-events: none; transform: scale(.96); filter: blur(4px); }
+.open .trigger { opacity: 0; pointer-events: none; filter: blur(4px); }
+.open .panel { opacity: 1; pointer-events: auto; transform: none; filter: none; transition-delay: .12s; }
+.hd { display: flex; align-items: center; justify-content: space-between; font: 600 13px/1 inherit; color: var(--k-fg-2); }
+.x { border: 0; background: none; color: var(--k-fg-3); cursor: pointer; padding: 2px; display: inline-flex; }
+textarea { flex: 1; resize: none; border: 1px solid var(--k-line); border-radius: 8px; padding: 8px 10px; font: 14px/1.4 inherit; color: var(--k-fg); background: var(--k-sunken); outline: none; }
+textarea:focus { border-color: var(--k-accent); }
+.ft { display: flex; align-items: center; justify-content: space-between; font-size: 12px; color: var(--k-fg-3); }
+.send { height: 30px; padding: 0 12px; border-radius: 8px; border: 0; background: #18181b; color: #fafafa; font: 500 13px/1 inherit; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; }
+:host([dark]) .send { background: #fafafa; color: #18181b; }
+.send:disabled { opacity: .45; cursor: default; }
+.sent .panel > :not(.done) { opacity: 0; } .done { position: absolute; inset: 0; display: grid; place-items: center; opacity: 0; pointer-events: none; color: #10b981; font: 500 14px/1 inherit; transition: opacity .25s; }
+.sent .done { opacity: 1; }
+@media (prefers-reduced-motion: reduce) { .m, .trigger, .panel { transition: none } }`
+  }
+  render() {
+    const c = this.config
+    return `<div class="k-card"><div class="m"><button class="trigger" type="button" aria-expanded="false">${c.icon ? icon(c.icon, 16) : ''}<span class="lb">${escapeHtml(c.name)}</span></button>
+<form class="panel"><div class="hd"><span>${escapeHtml(c.title)}</span><button class="x" type="button" aria-label="Close">${icon('mdi:close', 16)}</button></div>
+<textarea rows="3" maxlength="255" placeholder="${escapeHtml(c.placeholder)}" aria-label="${escapeHtml(c.title)}"></textarea>
+<div class="ft"><span class="count">0/255</span><button class="send" type="submit" disabled>${escapeHtml(c.submit_label)} ${icon('mdi:send', 14)}</button></div>
+<div class="done">${icon('mdi:check-circle', 18)}&nbsp;Sent</div></form></div></div>`
+  }
+  build() {
+    const m = this.$('.m'), ta = this.$('textarea'), send = this.$('.send')
+    const size = () => {
+      const open = m.classList.contains('open'), cw = this.$('.k-card').clientWidth - 24
+      m.style.setProperty('--w', open ? `${Math.min(cw, 340)}px` : `${Math.max(120, this.$('.trigger').scrollWidth + 36)}px`)
+      m.style.setProperty('--h', open ? '168px' : '40px')
+      m.style.setProperty('--r', open ? '14px' : '10px')
+    }
+    this.toggle = (open) => { m.classList.toggle('open', open); this.$('.trigger').setAttribute('aria-expanded', String(open)); size(); if (open) setTimeout(() => ta.focus(), 200) }
+    this.$('.trigger').addEventListener('click', () => { haptic(); this.toggle(true) })
+    this.$('.x').addEventListener('click', () => this.toggle(false))
+    m.addEventListener('keydown', (e) => { if (e.key === 'Escape') this.toggle(false) })
+    ta.addEventListener('input', () => { this.$('.count').textContent = `${ta.value.length}/255`; send.disabled = !ta.value.trim() })
+    ta.addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) this.$('form').requestSubmit() })
+    this.$('form').addEventListener('submit', (e) => { e.preventDefault(); this.submit(ta.value.trim()) })
+    requestAnimationFrame(size)
+  }
+  async submit(text) {
+    if (!text) return
+    const c = this.config, h = this.hass
+    try {
+      if (h && c.entity) await h.callService(c.entity.split('.')[0], 'set_value', { entity_id: c.entity, value: text })
+      if (h && c.notify) { const [d, s] = c.notify.includes('.') ? c.notify.split('.') : ['notify', c.notify]; await h.callService(d, s, { message: text, title: c.title }) }
+    } catch (err) { console.error('[kokohome] morph-popover:', err); return }
+    haptic('success')
+    const m = this.$('.m'); m.classList.add('sent')
+    setTimeout(() => { m.classList.remove('sent'); this.$('textarea').value = ''; this.$('.count').textContent = '0/255'; this.$('.send').disabled = true; this.toggle(false) }, 1200)
+  }
+  update() {}
+  getGridOptions() { return { columns: 12, rows: 'auto', min_columns: 6 } }
+}
+
+register(MorphPopover)
+}
+
+// ---- cards/undo-button.js
+{
+/**
+ * Kokonut Undo Button → Lovelace.
+ * Press it and a countdown ring starts; the action only runs when the ring
+ * closes. Press again within the time to undo. Handy for "All off", "Leave
+ * home", "Start vacuum".
+ *
+ *   type: custom:kokonut-undo-button
+ *   name: All lights off
+ *   icon: mdi:lightbulb-group-off
+ *   duration: 5                 # seconds before it commits
+ *   tap_action: { action: perform-action, perform_action: light.turn_off, target: { entity_id: all } }
+ */
+
+class UndoButton extends KokoCard {
+  static tag = 'kokonut-undo-button'
+  static cardName = 'Kokonut Undo Button'
+  static description = 'A countdown ring gives you a few seconds to undo before the action runs.'
+  static form() { return buttonForm([row(field('duration', sel.number(1, 30, 1, 's'), 'Undo window'), field('undo_label', sel.text(), 'Undo label'))]) }
+  static defaults() { return { name: 'Delete', icon: 'mdi:trash-can-outline', duration: 5, undo_label: 'Undo' } }
+  static getStubConfig(hass) { const e = hass && Object.keys(hass.states).find((x) => x.startsWith('script.')); return e ? { entity: e, name: 'Run script' } : { name: 'All off', tap_action: { action: 'none' } } }
+  css() {
+    return `.k-card { padding: 12px; display: flex; justify-content: center; }
+:host([plain]) .k-card { padding: 0; }
+button { position: relative; display: inline-flex; align-items: center; gap: 8px; height: 40px; padding: 0 16px 0 12px; border-radius: 10px; border: 1px solid transparent; font: 500 14px/1 inherit; cursor: pointer; background: #18181b; color: #fafafa; transition: background .2s, color .2s, transform .12s; min-width: 120px; justify-content: center; }
+:host([dark]) button { background: #fafafa; color: #18181b; }
+button.pending { background: var(--k-raised); color: var(--k-fg); border-color: var(--k-line); }
+button:active { transform: scale(.97); } button:focus-visible { outline: 2px solid var(--k-accent); outline-offset: 2px; }
+.ring { position: relative; width: 20px; height: 20px; display: none; }
+.pending .ring { display: block; } .pending .ic { display: none; }
+.ring svg { position: absolute; inset: 0; transform: rotate(-90deg); }
+.ring circle { fill: none; stroke-width: 2.2; } .ring .bg { stroke: var(--k-line); } .ring .fg { stroke: var(--k-accent); stroke-linecap: round; stroke-dasharray: 50.27; stroke-dashoffset: 0; }
+.ring b { position: absolute; inset: 0; display: grid; place-items: center; font: 600 10px/1 ui-sans-serif, system-ui; font-variant-numeric: tabular-nums; }
+.done { color: #10b981; }
+.ic, .lb { display: inline-flex; }`
+  }
+  render() {
+    const c = this.config
+    return `<div class="k-card"><button type="button"><span class="ic">${c.icon ? icon(c.icon, 16) : ''}</span><span class="ring"><svg viewBox="0 0 20 20"><circle class="bg" cx="10" cy="10" r="8"/><circle class="fg" cx="10" cy="10" r="8"/></svg><b></b></span><span class="lb">${escapeHtml(c.name)}</span></button></div>`
+  }
+  build() {
+    this.$('button').addEventListener('click', () => { haptic(); this.pending ? this.cancel() : this.start() })
+  }
+  start() {
+    const c = this.config, total = (Number(c.duration) || 5) * 1000, b = this.$('button'), fg = this.$('.fg'), num = this.$('.ring b')
+    this.pending = true; b.classList.add('pending'); this.$('.lb').textContent = c.undo_label
+    b.setAttribute('aria-label', `${c.undo_label} ${c.name}`)
+    const t0 = performance.now()
+    const tick = (now) => {
+      const p = Math.min(1, (now - t0) / total)
+      fg.style.strokeDashoffset = String(50.27 * p)
+      num.textContent = String(Math.ceil((total - (now - t0)) / 1000))
+      if (p >= 1) return this.commit()
+      this.raf = requestAnimationFrame(tick)
+    }
+    this.raf = requestAnimationFrame(tick)
+  }
+  cancel() {
+    cancelAnimationFrame(this.raf); this.pending = false
+    const b = this.$('button'); b.classList.remove('pending'); this.$('.lb').textContent = this.config.name; b.removeAttribute('aria-label')
+  }
+  commit() {
+    this.cancel()
+    haptic('success'); this.press()
+    const lb = this.$('.lb'); lb.classList.add('done'); lb.textContent = 'Done'
+    clearTimeout(this.t); this.t = setTimeout(() => { lb.classList.remove('done'); lb.textContent = this.config.name }, 1400)
+  }
+  update() {}
+  disconnected() { cancelAnimationFrame(this.raf); clearTimeout(this.t); this.pending = false }
+  getGridOptions() { return { columns: 6, rows: 1, min_columns: 3 } }
+}
+
+register(UndoButton)
+}
+
+// ---- cards/save-button.js
+{
+/**
+ * Kokonut Save Button → Lovelace.
+ * A bookmark button that saves an item to a to-do list (shopping list,
+ * groceries…). The icon fills with a little burst once saved; press again to
+ * take it off the list. It knows when the item is already on the list.
+ *
+ *   type: custom:kokonut-save-button
+ *   entity: todo.shopping_list
+ *   item: Oat milk
+ *   name: Add oat milk           # label while not saved
+ *   saved_name: On the list      # label once saved
+ */
+
+class SaveButton extends KokoCard {
+  static tag = 'kokonut-save-button'
+  static cardName = 'Kokonut Save Button'
+  static description = 'A bookmark button that adds an item to a to-do list and shows when it is on it.'
+  static form() {
+    return [
+      field('entity', sel.entity('todo'), 'To-do list'),
+      field('item', sel.text(), 'Item', 'What to put on the list'),
+      row(field('name', sel.text(), 'Label'), field('saved_name', sel.text(), 'Saved label')),
+      row(field('icon', sel.icon(), 'Icon'), field('saved_icon', sel.icon(), 'Saved icon')),
+    ]
+  }
+  static defaults() { return { item: 'Milk', name: 'Save', saved_name: 'Saved', icon: 'mdi:bookmark-outline', saved_icon: 'mdi:bookmark' } }
+  static getStubConfig(hass) { const e = hass && Object.keys(hass.states).find((x) => x.startsWith('todo.')); return e ? { entity: e, item: 'Milk' } : { item: 'Milk' } }
+  css() {
+    return `.k-card { padding: 12px; display: flex; justify-content: center; }
+:host([plain]) .k-card { padding: 0; }
+button { display: inline-flex; align-items: center; gap: 8px; height: 40px; padding: 0 16px 0 12px; border-radius: 10px; border: 1px solid var(--k-line); background: var(--k-raised); color: var(--k-fg); font: 500 14px/1 inherit; cursor: pointer; box-shadow: var(--k-shadow); transition: background .25s, color .25s, border-color .25s, transform .12s; }
+button.on { background: #18181b; border-color: #18181b; color: #fafafa; }
+:host([dark]) button.on { background: #fafafa; border-color: #fafafa; color: #18181b; }
+button:active { transform: scale(.96); } button:focus-visible { outline: 2px solid var(--k-accent); outline-offset: 2px; }
+.ic { position: relative; display: inline-flex; }
+.ic.pop { animation: pop .45s cubic-bezier(.34,1.56,.64,1); } @keyframes pop { 40% { transform: scale(1.35) } }
+.burst { position: absolute; left: 50%; top: 50%; width: 2px; height: 2px; pointer-events: none; }
+.burst i { position: absolute; width: 4px; height: 4px; border-radius: 50%; background: var(--k-accent); animation: fly .5s ease-out forwards; }
+@keyframes fly { from { transform: translate(-50%,-50%) } to { transform: translate(calc(-50% + var(--x)), calc(-50% + var(--y))); opacity: 0 } }
+.lb { min-width: 0; }
+@media (prefers-reduced-motion: reduce) { .ic.pop, .burst i { animation: none } }`
+  }
+  render() { return '<div class="k-card"><button type="button" aria-pressed="false"><span class="ic"></span><span class="lb"></span></button></div>' }
+  build() {
+    this.saved = false
+    this.$('button').addEventListener('click', () => this.toggle())
+    this.paint()
+  }
+  paint(burst) {
+    const c = this.config, b = this.$('button'), ic = this.$('.ic')
+    b.classList.toggle('on', this.saved); b.setAttribute('aria-pressed', String(this.saved))
+    ic.innerHTML = icon(this.saved ? c.saved_icon : c.icon, 18)
+    this.$('.lb').textContent = this.saved ? c.saved_name : c.name
+    if (burst) {
+      ic.classList.remove('pop'); void ic.offsetWidth; ic.classList.add('pop')
+      const s = document.createElement('span'); s.className = 'burst'
+      s.innerHTML = Array.from({ length: 8 }, (_, i) => { const a = (i / 8) * Math.PI * 2; return `<i style="--x:${Math.cos(a) * 14}px;--y:${Math.sin(a) * 14}px"></i>` }).join('')
+      ic.append(s); setTimeout(() => s.remove(), 600)
+    }
+  }
+  async toggle() {
+    const c = this.config, h = this.hass
+    haptic()
+    const next = !this.saved
+    this.saved = next; this.paint(next)
+    if (!h || !c.entity) return
+    try {
+      if (next) await h.callService('todo', 'add_item', { item: c.item }, { entity_id: c.entity })
+      else await h.callService('todo', 'remove_item', { item: c.item }, { entity_id: c.entity })
+    } catch (e) { console.error('[kokohome] save-button:', e); this.saved = !next; this.paint() }
+  }
+  async update() {
+    const c = this.config, h = this.hass
+    if (!h || !c.entity || !h.callWS) return
+    try {
+      const r = await h.callWS({ type: 'todo/item/list', entity_id: c.entity })
+      const want = String(c.item).trim().toLowerCase()
+      const has = (r.items || []).some((i) => i.status !== 'completed' && String(i.summary).trim().toLowerCase() === want)
+      if (has !== this.saved) { this.saved = has; this.paint() }
+    } catch (_) { /* list not readable: keep local state */ }
+  }
+  getGridOptions() { return { columns: 6, rows: 1, min_columns: 3 } }
+}
+
+register(SaveButton)
+void escapeHtml
+}
+
+// ---- cards/cart-button.js
+{
+/**
+ * Kokonut Cart Button → Lovelace.
+ * An add-to-cart button: tapping it flies a dot into the bag and bumps the
+ * badge. Expand the bag to change quantities and check out. Quantities live
+ * in counter or input_number helpers, so they're shared across devices; the
+ * checkout runs any action (a script that orders, a notification…).
+ *
+ *   type: custom:kokonut-cart-button
+ *   title: Coffee corner
+ *   currency: €
+ *   items:
+ *     - { name: Espresso beans, entity: input_number.beans, price: 12.5 }
+ *     - { name: Oat milk, entity: counter.oat_milk, price: 2.2 }
+ *   checkout_action: { action: perform-action, perform_action: script.order_coffee }
+ */
+
+class CartButton extends KokoCard {
+  static tag = 'kokonut-cart-button'
+  static cardName = 'Kokonut Cart Button'
+  static description = 'Add-to-cart button with a bag, quantity steppers and checkout.'
+  static form() {
+    return [
+      row(field('title', sel.text(), 'Title'), field('currency', sel.text(), 'Currency')),
+      field('items', sel.list({ name: ['Name', sel.text(), true], entity: ['Quantity helper', sel.entity(['counter', 'input_number'])], price: ['Price', sel.number(0, 100000, 0.01)], icon: ['Icon', sel.icon()] }, 'name'), 'Items', 'Quantities are stored in counter or input_number helpers'),
+      field('checkout_label', sel.text(), 'Checkout label'),
+      field('checkout_action', sel.action(), 'Checkout action'),
+      field('clear_on_checkout', sel.bool(), 'Empty the bag after checkout'),
+    ]
+  }
+  static defaults() { return { title: 'Cart', currency: '€', checkout_label: 'Checkout', clear_on_checkout: true, items: [{ name: 'Coffee beans', price: 12.5, icon: 'mdi:coffee' }, { name: 'Oat milk', price: 2.2, icon: 'mdi:cup' }] } }
+  static getStubConfig() { return { title: 'Coffee corner', items: [{ name: 'Coffee beans', price: 12.5, icon: 'mdi:coffee' }, { name: 'Oat milk', price: 2.2, icon: 'mdi:cup' }] } }
+  validate(c) { if (c.items && !Array.isArray(c.items)) throw new Error('items must be a list') }
+  watched() { return (this.config.items || []).map((i) => i && i.entity).filter(Boolean) }
+  css() {
+    return `.k-card { padding: 14px; }
+.top { display: flex; align-items: center; gap: 10px; }
+.top h3 { margin: 0; flex: 1; font: 600 15px/1.2 inherit; color: var(--k-fg); }
+.bag { position: relative; width: 40px; height: 40px; border-radius: 10px; border: 1px solid var(--k-line); background: var(--k-raised); color: var(--k-fg); display: grid; place-items: center; cursor: pointer; }
+.bag.bump { animation: bump .4s cubic-bezier(.34,1.56,.64,1); } @keyframes bump { 40% { transform: scale(1.15) rotate(-6deg) } }
+.badge { position: absolute; top: -6px; right: -6px; min-width: 18px; height: 18px; padding: 0 5px; box-sizing: border-box; border-radius: 9px; background: var(--k-accent); color: #fff; font: 600 11px/18px ui-sans-serif, system-ui; text-align: center; font-variant-numeric: tabular-nums; transform: scale(0); transition: transform .25s cubic-bezier(.34,1.56,.64,1); }
+.badge.has { transform: scale(1); }
+.list { display: grid; gap: 8px; margin-top: 12px; }
+.it { display: grid; grid-template-columns: 32px 1fr auto auto; align-items: center; gap: 10px; }
+.it .ico { width: 32px; height: 32px; border-radius: 8px; background: var(--k-sunken); display: grid; place-items: center; color: var(--k-fg-2); }
+.it .nm { font: 500 14px/1.2 inherit; color: var(--k-fg); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.it .pr { display: block; font: 12px/1.3 inherit; color: var(--k-fg-3); }
+.add { height: 32px; padding: 0 12px; border-radius: 8px; border: 0; background: #18181b; color: #fafafa; font: 500 13px/1 inherit; display: inline-flex; align-items: center; gap: 6px; cursor: pointer; transition: transform .12s; }
+:host([dark]) .add { background: #fafafa; color: #18181b; }
+.add:active { transform: scale(.95); }
+.step { display: inline-flex; align-items: center; height: 32px; border: 1px solid var(--k-line); border-radius: 8px; overflow: hidden; }
+.step button { width: 28px; height: 100%; border: 0; background: none; color: var(--k-fg); cursor: pointer; display: grid; place-items: center; }
+.step button:hover { background: var(--k-sunken); }
+.step b { min-width: 22px; text-align: center; font: 600 13px/1 inherit; font-variant-numeric: tabular-nums; }
+.it:not(.in) .step, .it.in .add { display: none; }
+.foot { display: flex; align-items: center; gap: 12px; margin-top: 14px; padding-top: 12px; border-top: 1px dashed var(--k-line); }
+.foot .tot { flex: 1; font: 12px/1.3 inherit; color: var(--k-fg-3); } .foot .tot b { display: block; font: 600 17px/1.2 inherit; color: var(--k-fg); font-variant-numeric: tabular-nums; }
+.co { height: 36px; padding: 0 16px; border-radius: 10px; border: 0; background: var(--k-accent); color: #fff; font: 600 14px/1 inherit; cursor: pointer; }
+.co:disabled { opacity: .4; cursor: default; }
+.dot { position: fixed; z-index: 9; width: 10px; height: 10px; margin: -5px 0 0 -5px; border-radius: 50%; background: var(--k-accent); pointer-events: none; }
+.thanks { color: #10b981; font: 500 13px/1 inherit; }`
+  }
+  render() {
+    const c = this.config
+    const items = (c.items || []).map((it, i) => `<div class="it" data-i="${i}"><span class="ico">${icon(it.icon || 'mdi:package-variant-closed', 16)}</span>
+<span class="nm">${escapeHtml(it.name)}<span class="pr">${this.money(Number(it.price) || 0)}</span></span>
+<button class="add" type="button" aria-label="Add ${escapeHtml(it.name)}">${icon('mdi:plus', 14)}Add</button>
+<span class="step"><button type="button" data-d="-1" aria-label="One less">${icon('mdi:minus', 14)}</button><b>0</b><button type="button" data-d="1" aria-label="One more">${icon('mdi:plus', 14)}</button></span></div>`).join('')
+    return `<div class="k-card"><div class="top"><h3>${escapeHtml(c.title)}</h3><button class="bag" type="button" aria-label="Bag">${icon('mdi:shopping-outline', 20)}<span class="badge">0</span></button></div>
+<div class="list">${items}</div>
+<div class="foot"><span class="tot">Subtotal<b>${this.money(0)}</b></span><button class="co" type="button" disabled>${escapeHtml(c.checkout_label)}</button></div></div>`
+  }
+  money(v) { const c = this.config.currency || ''; return `${c}${v.toFixed(2)}` }
+  build() {
+    this.local = (this.config.items || []).map(() => 0)
+    this.$('.list').addEventListener('click', (e) => {
+      const row = e.target.closest('.it'); if (!row) return
+      const i = Number(row.dataset.i)
+      if (e.target.closest('.add')) { this.fly(e.target.closest('.add')); this.change(i, 1) }
+      const s = e.target.closest('.step button'); if (s) this.change(i, Number(s.dataset.d))
+    })
+    this.$('.co').addEventListener('click', () => this.checkout())
+    this.$('.bag').addEventListener('click', () => this.$('.list').scrollIntoView({ behavior: 'smooth', block: 'nearest' }))
+    this.paint()
+  }
+  qty(i) {
+    const it = this.config.items[i], st = it && it.entity && this.hass && this.hass.states[it.entity]
+    if (st) { const n = Number(st.state); return Number.isFinite(n) ? n : 0 }
+    return this.local[i] || 0
+  }
+  change(i, d) {
+    haptic()
+    const it = this.config.items[i], h = this.hass, n = clamp(this.qty(i) + d, 0, 999)
+    const st = it.entity && h && h.states[it.entity]
+    if (st) {
+      const dom = it.entity.split('.')[0]
+      if (dom === 'counter') h.callService('counter', d > 0 ? 'increment' : 'decrement', { entity_id: it.entity })
+      else h.callService(dom, 'set_value', { entity_id: it.entity, value: n })
+    } else this.local[i] = n
+    // optimistic paint
+    this.local[i] = n; this.optimistic = { i, n, t: Date.now() }
+    this.paint()
+  }
+  paint() {
+    let count = 0, sum = 0
+    this.$$('.it').forEach((row, i) => {
+      let q = this.qty(i)
+      if (this.optimistic && this.optimistic.i === i && Date.now() - this.optimistic.t < 1500) q = this.optimistic.n
+      row.classList.toggle('in', q > 0); row.querySelector('.step b').textContent = String(q)
+      count += q; sum += q * (Number(this.config.items[i].price) || 0)
+    })
+    const badge = this.$('.badge')
+    if (String(count) !== badge.textContent) { const bag = this.$('.bag'); bag.classList.remove('bump'); void bag.offsetWidth; bag.classList.add('bump') }
+    badge.textContent = String(count); badge.classList.toggle('has', count > 0)
+    const tb = this.$('.tot b'); if (tb) tb.textContent = this.money(sum)
+    this.$('.co').disabled = count === 0
+  }
+  fly(from) {
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches) return
+    const a = from.getBoundingClientRect(), b = this.$('.bag').getBoundingClientRect()
+    const d = document.createElement('span'); d.className = 'dot'
+    d.style.left = `${a.left + a.width / 2}px`; d.style.top = `${a.top + a.height / 2}px`
+    this.$('.k-card').append(d)
+    const dx = b.left + b.width / 2 - (a.left + a.width / 2), dy = b.top + b.height / 2 - (a.top + a.height / 2)
+    d.animate([{ transform: 'translate(0,0) scale(1)' }, { transform: `translate(${dx / 2}px, ${dy / 2 - 40}px) scale(1.2)`, offset: 0.5 }, { transform: `translate(${dx}px, ${dy}px) scale(.4)`, opacity: 0.6 }], { duration: 520, easing: 'cubic-bezier(.4,0,.2,1)' }).onfinish = () => d.remove()
+  }
+  async checkout() {
+    const c = this.config
+    haptic('success')
+    if (c.checkout_action) await this.action('checkout_action')
+    if (c.clear_on_checkout !== false) {
+      c.items.forEach((it, i) => {
+        const h = this.hass, st = it.entity && h && h.states[it.entity]
+        if (st) { const dom = it.entity.split('.')[0]; dom === 'counter' ? h.callService('counter', 'reset', { entity_id: it.entity }) : h.callService(dom, 'set_value', { entity_id: it.entity, value: 0 }) }
+        this.local[i] = 0
+      })
+      this.optimistic = null
+    }
+    const tot = this.$('.tot'), old = tot.innerHTML
+    tot.innerHTML = '<span class="thanks">Order placed</span>'
+    setTimeout(() => { tot.innerHTML = old; this.paint() }, 1600)
+    this.paint()
+  }
+  update() { this.optimistic = null; this.paint() }
+  getGridOptions() { return { columns: 12, rows: 'auto', min_columns: 6 } }
+}
+
+register(CartButton)
+}
+
+// ---- cards/throw-deck.js
+{
+/**
+ * Kokonut Throw Deck → Lovelace.
+ * A stack of cards you flick away; the thrown card slides to the back of the
+ * deck. Each card shows a photo, a camera snapshot or an entity's state; tap
+ * it to open a detail view with its action.
+ *
+ *   type: custom:kokonut-throw-deck
+ *   height: 300
+ *   items:
+ *     - { camera: camera.front_door, title: Front door }
+ *     - { image: /local/garden.jpg, title: Garden, subtitle: Last mowed Sunday }
+ *     - { entity: sensor.living_room_temperature, title: Living room, icon: mdi:thermometer }
+ */
+
+class ThrowDeck extends KokoCard {
+  static tag = 'kokonut-throw-deck'
+  static cardName = 'Kokonut Throw Deck'
+  static description = 'A stack of photo, camera or entity cards you flick away; tap for details.'
+  static form() {
+    return [
+      field('items', sel.list({ title: ['Title', sel.text(), true], subtitle: ['Subtitle', sel.text()], camera: ['Camera', sel.entity('camera')], image: ['Image URL', sel.text()], entity: ['Entity', sel.entity()], icon: ['Icon', sel.icon()], tap_action: ['Detail action', sel.action()] }, 'title'), 'Cards'),
+      field('height', sel.number(180, 520, 10, 'px'), 'Height'),
+      field('action_label', sel.text(), 'Detail button label'),
+    ]
+  }
+  static defaults() { return { height: 300, action_label: 'Open', items: [] } }
+  static getStubConfig(hass) {
+    const ids = hass ? Object.keys(hass.states) : []
+    const cams = ids.filter((x) => x.startsWith('camera.')).slice(0, 2).map((c) => ({ camera: c, title: friendlyName(hass.states[c], c) }))
+    const sens = ids.filter((x) => x.startsWith('sensor.')).slice(0, 3 - cams.length).map((e) => ({ entity: e, title: friendlyName(hass.states[e], e) }))
+    return { items: [...cams, ...sens] }
+  }
+  watched() { return (this.config.items || []).flatMap((i) => [i.entity, i.camera]).filter(Boolean) }
+  css() {
+    return `.k-card { padding: 16px; overflow: hidden; }
+.deck { position: relative; height: var(--h); perspective: 900px; touch-action: pan-y; }
+.c { position: absolute; inset: 0 10%; border-radius: 18px; overflow: hidden; background: var(--k-raised); border: 1px solid var(--k-line); box-shadow: 0 10px 30px -10px rgb(0 0 0/.35); cursor: grab; user-select: none; -webkit-user-select: none; will-change: transform; transition: transform .45s cubic-bezier(.22,1,.36,1), opacity .3s; }
+.c:active { cursor: grabbing; }
+.c img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; pointer-events: none; }
+.c .ph { position: absolute; inset: 0; display: grid; place-items: center; background: radial-gradient(120% 90% at 30% 10%, color-mix(in srgb, var(--k-accent) 22%, transparent), transparent 60%), var(--k-sunken); }
+.c .big { display: grid; justify-items: center; gap: 8px; color: var(--k-fg); font: 600 34px/1 inherit; letter-spacing: -.02em; }
+.c .big ha-icon { color: var(--k-accent); }
+.c .cap { position: absolute; left: 0; right: 0; bottom: 0; padding: 40px 16px 14px; color: #fff; background: linear-gradient(transparent, rgb(0 0 0/.65)); }
+.c .ph ~ .cap, .detail .ph ~ .cap { color: var(--k-fg); background: none; }
+.c .cap b { display: block; font: 600 16px/1.2 inherit; } .c .cap span { font: 13px/1.3 inherit; opacity: .8; }
+.dots { display: flex; justify-content: center; gap: 6px; margin-top: 12px; }
+.dots i { width: 6px; height: 6px; border-radius: 3px; background: var(--k-line); transition: width .3s, background .3s; } .dots i.on { width: 18px; background: var(--k-fg-2); }
+.detail { position: absolute; inset: 0; z-index: 50; display: flex; flex-direction: column; background: var(--k-bg); border-radius: inherit; transform: translateY(100%); transition: transform .45s cubic-bezier(.22,1,.36,1); }
+.detail.on { transform: none; }
+.detail .media { position: relative; flex: 1; min-height: 0; background: var(--k-sunken); }
+.detail .media img { width: 100%; height: 100%; object-fit: cover; }
+.detail .row { display: flex; align-items: center; gap: 12px; padding: 14px 16px; }
+.detail .row div { flex: 1; min-width: 0; } .detail b { display: block; font: 600 16px/1.2 inherit; color: var(--k-fg); } .detail span { font: 13px/1.3 inherit; color: var(--k-fg-3); }
+.detail button { height: 36px; padding: 0 14px; border-radius: 10px; border: 0; font: 500 14px/1 inherit; cursor: pointer; }
+.go { background: #18181b; color: #fafafa; } :host([dark]) .go { background: #fafafa; color: #18181b; }
+.back { position: absolute; top: 12px; left: 12px; width: 34px; padding: 0 !important; display: grid; place-items: center; background: rgb(0 0 0/.45); color: #fff; backdrop-filter: blur(6px); }
+.empty { display: grid; place-items: center; height: 100%; color: var(--k-fg-3); font-size: 14px; }`
+  }
+  render() {
+    return `<div class="k-card" style="position:relative"><div class="deck" style="--h:${Number(this.config.height) || 300}px"></div><div class="dots"></div>
+<div class="detail" aria-hidden="true"><div class="media"></div><button class="back" type="button" aria-label="Back">${icon('mdi:arrow-left', 18)}</button><div class="row"><div><b></b><span></span></div><button class="go" type="button">${escapeHtml(this.config.action_label)}</button></div></div></div>`
+  }
+  build() {
+    const items = this.config.items || []
+    this.order = items.map((_, i) => i)
+    const deck = this.$('.deck')
+    if (!items.length) { deck.innerHTML = '<div class="empty">Add cards in the editor</div>'; return }
+    deck.innerHTML = items.map((_, i) => `<div class="c" data-i="${i}" tabindex="0" role="button"></div>`).join('')
+    this.$('.dots').innerHTML = items.map(() => '<i></i>').join('')
+    this.$$('.c').forEach((el) => this.bindDrag(el))
+    this.$('.back').addEventListener('click', () => this.detail(false))
+    this.$('.go').addEventListener('click', () => { const it = items[this.open]; if (it) this.runItem(it) })
+    deck.addEventListener('keydown', (e) => { if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') this.throw(e.key === 'ArrowRight' ? 1 : -1) })
+    this.layout(); this.fill()
+  }
+  src(it) {
+    const h = this.hass
+    if (it.image) return it.image
+    if (it.camera && h && h.states[it.camera]) { const st = h.states[it.camera]; return st.attributes.entity_picture || `/api/camera_proxy/${it.camera}?token=${st.attributes.access_token}` }
+    if (it.entity && h && h.states[it.entity] && h.states[it.entity].attributes.entity_picture) return h.states[it.entity].attributes.entity_picture
+    return ''
+  }
+  face(it) {
+    const s = this.src(it), st = it.entity && this.hass && this.hass.states[it.entity]
+    const media = s ? `<img alt="" src="${escapeHtml(s)}">` : `<div class="ph"><div class="big">${icon(it.icon || 'mdi:cards-outline', 34)}${st ? escapeHtml(formatState(this.hass, st)) : ''}</div></div>`
+    return { media, title: it.title || (st ? friendlyName(st) : ''), sub: it.subtitle || (st && s ? formatState(this.hass, st) : '') }
+  }
+  fill() {
+    const items = this.config.items || []
+    this.$$('.c').forEach((el) => { const f = this.face(items[el.dataset.i]); el.innerHTML = `${f.media}<div class="cap"><b>${escapeHtml(f.title)}</b><span>${escapeHtml(f.sub)}</span></div>`; el.setAttribute('aria-label', f.title) })
+    if (this.open != null) this.paintDetail()
+  }
+  layout() {
+    const n = this.order.length
+    this.order.forEach((idx, depth) => {
+      const el = this.$(`.c[data-i="${idx}"]`)
+      el.style.zIndex = String(n - depth)
+      el.style.transform = depth < 3 ? `translateY(${depth * 12}px) scale(${1 - depth * 0.05}) rotate(${depth === 0 ? 0 : (depth % 2 ? 2 : -2)}deg)` : 'translateY(24px) scale(.9)'
+      el.style.opacity = depth < 3 ? '1' : '0'
+      el.tabIndex = depth === 0 ? 0 : -1
+    })
+    this.$$('.dots i').forEach((d, i) => d.classList.toggle('on', i === this.order[0]))
+  }
+  bindDrag(el) {
+    let s = null
+    el.addEventListener('pointerdown', (e) => { if (Number(el.dataset.i) !== this.order[0]) return; s = { x: e.clientX, y: e.clientY, t: performance.now(), dx: 0, dy: 0 }; el.setPointerCapture(e.pointerId); el.style.transition = 'none' })
+    el.addEventListener('pointermove', (e) => { if (!s) return; s.dx = e.clientX - s.x; s.dy = e.clientY - s.y; el.style.transform = `translate(${s.dx}px, ${s.dy * 0.4}px) rotate(${s.dx / 14}deg)` })
+    const up = () => {
+      if (!s) return
+      const { dx, t } = s, v = dx / Math.max(1, performance.now() - t); s = null
+      el.style.transition = ''
+      if (Math.abs(dx) < 6) { this.layout(); this.detail(true); return }
+      if (Math.abs(dx) > 90 || Math.abs(v) > 0.6) this.throw(Math.sign(dx))
+      else this.layout()
+    }
+    el.addEventListener('pointerup', up); el.addEventListener('pointercancel', up)
+    el.addEventListener('keydown', (e) => { if (e.key === 'Enter') this.detail(true) })
+  }
+  throw(dir) {
+    if (this.order.length < 2) return
+    haptic()
+    const top = this.order[0], el = this.$(`.c[data-i="${top}"]`), w = this.$('.deck').clientWidth
+    el.style.transform = `translate(${dir * w}px, -20px) rotate(${dir * 24}deg)`
+    el.style.opacity = '0'
+    const after = () => { this.order.push(this.order.shift()); el.style.transition = 'none'; this.layout(); requestAnimationFrame(() => { el.style.transition = '' }) }
+    reducedMotion() ? after() : setTimeout(after, 260)
+  }
+  detail(on) {
+    const d = this.$('.detail')
+    this.open = on ? this.order[0] : null
+    if (on) this.paintDetail()
+    d.classList.toggle('on', on); d.setAttribute('aria-hidden', String(!on))
+  }
+  paintDetail() {
+    const it = (this.config.items || [])[this.open]; if (!it) return
+    const f = this.face(it)
+    this.$('.detail .media').innerHTML = f.media
+    this.$('.detail b').textContent = f.title; this.$('.detail span').textContent = f.sub
+    this.$('.go').hidden = !(it.tap_action || it.entity || it.camera)
+  }
+  runItem(it) {
+    haptic()
+    if (it.tap_action) return runAction(this, this.hass, it.tap_action, it.entity || it.camera)
+    this.moreInfo(it.entity || it.camera)
+  }
+  update() { this.fill() }
+  getGridOptions() { return { columns: 12, rows: 'auto', min_columns: 6 } }
+}
+
+register(ThrowDeck)
+void clamp
+}
+
+// ---- cards/widget-grid.js
+{
+/**
+ * Kokonut Widget Grid → Lovelace.
+ * A bento grid of small entity widgets, like a phone home screen. Tap a
+ * widget to toggle it (or open details); press "Edit" to drag widgets around
+ * and tap the corner to cycle their size. The layout is kept per device.
+ *
+ *   type: custom:kokonut-widget-grid
+ *   title: Living room
+ *   widgets:
+ *     - { entity: light.living_room, size: 2x1 }
+ *     - { entity: sensor.living_room_temperature, size: 2x2 }
+ *     - { entity: media_player.tv }
+ */
+
+const SIZES = ['1x1', '2x1', '2x2', '3x1', '3x2']
+const TOGGLES = new Set(['light', 'switch', 'fan', 'input_boolean', 'lock', 'cover', 'script', 'scene', 'automation', 'button', 'input_button', 'valve', 'media_player'])
+
+class WidgetGrid extends KokoCard {
+  static tag = 'kokonut-widget-grid'
+  static cardName = 'Kokonut Widget Grid'
+  static description = 'A bento grid of entity widgets you can rearrange and resize.'
+  static form() {
+    return [
+      field('title', sel.text(), 'Title'),
+      field('widgets', sel.list({ entity: ['Entity', sel.entity(), true], name: ['Name', sel.text()], icon: ['Icon', sel.icon()], size: ['Size', sel.choose(SIZES)], tap_action: ['Tap action', sel.action()] }, 'entity'), 'Widgets'),
+      field('editable', sel.bool(), 'Allow rearranging'),
+    ]
+  }
+  static defaults() { return { editable: true, widgets: [] } }
+  static getStubConfig(hass) {
+    const ids = hass ? Object.keys(hass.states) : []
+    const pick = (d, n) => ids.filter((x) => x.startsWith(d + '.')).slice(0, n)
+    const w = [...pick('light', 2), ...pick('sensor', 2), ...pick('switch', 1)].map((entity, i) => ({ entity, size: i === 2 ? '2x2' : i === 0 ? '2x1' : '1x1' }))
+    return { title: 'Home', widgets: w }
+  }
+  validate(c) { if (c.widgets && !Array.isArray(c.widgets)) throw new Error('widgets must be a list') }
+  watched() { return (this.config.widgets || []).map((w) => w && w.entity).filter(Boolean) }
+  get key() { return `kokohome:grid:${(this.config.widgets || []).map((w) => w.entity).join('|')}` }
+  css() {
+    return `.k-card { padding: 14px; }
+.hd { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; min-height: 28px; }
+.hd h3 { margin: 0; font: 600 15px/1.2 inherit; color: var(--k-fg); }
+.edit { height: 28px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--k-line); background: none; color: var(--k-fg-2); font: 500 12px/1 inherit; cursor: pointer; }
+.edit.on { background: var(--k-accent); color: #fff; border-color: transparent; }
+.grid { display: grid; grid-template-columns: repeat(6, 1fr); grid-auto-rows: 64px; grid-auto-flow: dense; gap: 8px; }
+.w { position: relative; grid-column: span var(--c); grid-row: span var(--r); border-radius: 16px; padding: 10px 12px; box-sizing: border-box; background: var(--k-sunken); color: var(--k-fg); display: flex; flex-direction: column; justify-content: space-between; cursor: pointer; overflow: hidden; border: 0; text-align: left; font: inherit; transition: background .25s, transform .2s, box-shadow .2s; }
+.w.on { background: color-mix(in srgb, var(--k-accent) 16%, var(--k-sunken)); }
+.w.on .i { color: var(--k-accent); }
+.w:active { transform: scale(.97); }
+.w .i { color: var(--k-fg-3); display: flex; }
+.w .tx { display: grid; gap: 2px; min-width: 0; }
+.w[data-r="1"] { flex-direction: row; align-items: center; justify-content: flex-start; gap: 10px; }
+.w .n { font: 500 12px/1.25 inherit; color: var(--k-fg-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.w .s { font: 600 15px/1.1 inherit; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.w[data-r="2"] .s { font-size: 26px; letter-spacing: -.02em; }
+.w .bar { position: absolute; left: 0; bottom: 0; height: 3px; background: var(--k-accent); opacity: .6; transition: width .4s; }
+.editing .w { animation: jiggle .3s ease-in-out infinite alternate; cursor: grab; }
+.editing .w:nth-child(2n) { animation-delay: -.15s; }
+@keyframes jiggle { from { transform: rotate(-.8deg) } to { transform: rotate(.8deg) } }
+.w.drag { opacity: .4; }
+.w.over { box-shadow: inset 0 0 0 2px var(--k-accent); }
+.rs { position: absolute; right: 6px; bottom: 6px; width: 22px; height: 22px; border-radius: 6px; border: 0; background: var(--k-raised); color: var(--k-fg-2); display: none; place-items: center; cursor: pointer; }
+.editing .rs { display: grid; }
+@media (max-width: 420px) { .grid { grid-auto-rows: 56px; } }
+@media (prefers-reduced-motion: reduce) { .editing .w { animation: none } }`
+  }
+  render() {
+    const c = this.config
+    return `<div class="k-card"><div class="hd"><h3>${escapeHtml(c.title || '')}</h3>${c.editable !== false ? '<button class="edit" type="button">Edit</button>' : ''}</div><div class="grid"></div></div>`
+  }
+  build() {
+    const ws = this.config.widgets || []
+    let saved = null
+    try { saved = JSON.parse(localStorage.getItem(this.key) || 'null') } catch (_) { saved = null }
+    this.layout = ws.map((w, i) => ({ i, size: (saved && saved.sizes && saved.sizes[i]) || w.size || '1x1' }))
+    if (saved && Array.isArray(saved.order) && saved.order.length === ws.length) this.layout.sort((a, b) => saved.order.indexOf(a.i) - saved.order.indexOf(b.i))
+    const edit = this.$('.edit')
+    if (edit) edit.addEventListener('click', () => { this.editing = !this.editing; edit.classList.toggle('on', this.editing); edit.textContent = this.editing ? 'Done' : 'Edit'; this.$('.grid').classList.toggle('editing', this.editing); this.paintAll() })
+    this.paintAll()
+  }
+  save() { try { localStorage.setItem(this.key, JSON.stringify({ order: this.layout.map((l) => l.i), sizes: Object.fromEntries(this.layout.map((l) => [l.i, l.size])) })) } catch (_) { /* private mode */ } }
+  paintAll() {
+    const grid = this.$('.grid'), ws = this.config.widgets || []
+    grid.innerHTML = this.layout.map((l) => {
+      const [c, r] = (SIZES.includes(l.size) ? l.size : '1x1').split('x').map(Number)
+      return `<button class="w" type="button" data-i="${l.i}" data-r="${r}" style="--c:${c * 2 > 6 ? 6 : c * 2};--r:${r}" draggable="${this.editing ? 'true' : 'false'}"><span class="i"></span><span class="tx"><span class="n"></span><span class="s"></span></span><span class="bar"></span><span class="rs" role="button" aria-label="Resize">${icon('mdi:resize', 14)}</span></button>`
+    }).join('')
+    if (!ws.length) grid.innerHTML = '<div style="grid-column:1/-1;color:var(--k-fg-3);font-size:14px">Add widgets in the editor</div>'
+    this.$$('.w').forEach((el) => this.bind(el))
+    this.update()
+  }
+  bind(el) {
+    const i = Number(el.dataset.i)
+    el.addEventListener('click', (e) => {
+      if (this.editing) {
+        if (e.target.closest('.rs')) { const l = this.layout.find((x) => x.i === i); l.size = SIZES[(SIZES.indexOf(l.size) + 1) % SIZES.length]; this.save(); this.paintAll() }
+        return
+      }
+      haptic()
+      const w = this.config.widgets[i]
+      if (w.tap_action) return runAction(this, this.hass, w.tap_action, w.entity)
+      if (TOGGLES.has(domainOf(w.entity)) && this.hass) toggleEntity(this.hass, w.entity)
+      else this.moreInfo(w.entity)
+    })
+    el.addEventListener('contextmenu', (e) => { if (!this.editing) { e.preventDefault(); this.moreInfo(this.config.widgets[i].entity) } })
+    // drag to reorder (mouse: HTML5 DnD; touch: pointer)
+    el.addEventListener('dragstart', (e) => { this.dragI = i; el.classList.add('drag'); e.dataTransfer.effectAllowed = 'move' })
+    el.addEventListener('dragend', () => el.classList.remove('drag'))
+    el.addEventListener('dragover', (e) => { if (this.dragI == null) return; e.preventDefault(); el.classList.add('over') })
+    el.addEventListener('dragleave', () => el.classList.remove('over'))
+    el.addEventListener('drop', (e) => { e.preventDefault(); el.classList.remove('over'); this.move(this.dragI, i); this.dragI = null })
+    el.addEventListener('pointerdown', (e) => {
+      if (!this.editing || e.pointerType === 'mouse' || e.target.closest('.rs')) return
+      el.setPointerCapture(e.pointerId); el.classList.add('drag')
+      const up = (ev) => {
+        el.removeEventListener('pointerup', up); el.classList.remove('drag')
+        const t = this.shadowRoot.elementFromPoint(ev.clientX, ev.clientY), tw = t && t.closest('.w')
+        if (tw && tw !== el) this.move(i, Number(tw.dataset.i))
+      }
+      el.addEventListener('pointerup', up)
+    })
+  }
+  move(from, to) {
+    const a = this.layout.findIndex((l) => l.i === from), b = this.layout.findIndex((l) => l.i === to)
+    if (a < 0 || b < 0 || a === b) return
+    const [it] = this.layout.splice(a, 1); this.layout.splice(b, 0, it)
+    haptic(); this.save(); this.paintAll()
+  }
+  update() {
+    const h = this.hass, ws = this.config.widgets || []
+    for (const el of this.$$('.w')) {
+      const w = ws[el.dataset.i], st = h && h.states[w.entity]
+      el.classList.toggle('on', isActive(st))
+      el.querySelector('.i').innerHTML = icon(w.icon || entityIcon(st, 'mdi:widgets'), el.dataset.r === '2' ? 26 : 20)
+      el.querySelector('.n').textContent = w.name || friendlyName(st, w.entity)
+      el.querySelector('.s').textContent = st ? formatState(h, st) : '—'
+      const b = st && st.attributes.brightness, bar = el.querySelector('.bar')
+      bar.style.width = b && isActive(st) ? `${Math.round((b / 255) * 100)}%` : '0'
+      el.setAttribute('aria-label', `${el.querySelector('.n').textContent}: ${el.querySelector('.s').textContent}`)
+    }
+  }
+  getGridOptions() { return { columns: 12, rows: 'auto', min_columns: 6 } }
+}
+
+register(WidgetGrid)
+}
+
+// ---- cards/currency-transfer.js
+{
+/**
+ * Kokonut Currency Transfer → Lovelace.
+ * Two amounts with an exchange arrow and a progress rail that ticks through
+ * steps. Use it for anything that moves from A to B in stages: solar energy
+ * into the battery, a download, a washing cycle, a real money transfer.
+ * The rail follows a status entity (each step names the state it stands
+ * for); without one, pressing the button walks through the steps itself.
+ *
+ *   type: custom:kokonut-currency-transfer
+ *   title: Solar → battery
+ *   from_entity: sensor.solar_power          # or from_amount + from_unit
+ *   to_entity: sensor.battery_level
+ *   rate_entity: sensor.charge_efficiency    # optional middle label
+ *   status_entity: sensor.battery_state
+ *   steps:
+ *     - { name: Waiting, state: idle }
+ *     - { name: Charging, state: charging }
+ *     - { name: Full, state: full }
+ *   button_label: Start
+ *   tap_action: { action: perform-action, perform_action: script.start_charge }
+ */
+
+class CurrencyTransfer extends KokoCard {
+  static tag = 'kokonut-currency-transfer'
+  static cardName = 'Kokonut Currency Transfer'
+  static description = 'Two amounts with an exchange arrow and a step-by-step progress rail.'
+  static form() {
+    return [
+      field('title', sel.text(), 'Title'),
+      row(field('from_entity', sel.entity(), 'From entity'), field('to_entity', sel.entity(), 'To entity')),
+      row(field('from_amount', sel.number(), 'From amount'), field('from_unit', sel.text(), 'From unit')),
+      row(field('to_amount', sel.number(), 'To amount'), field('to_unit', sel.text(), 'To unit')),
+      field('rate_entity', sel.entity(), 'Rate / middle label', 'Optional'),
+      field('status_entity', sel.entity(), 'Status entity', 'Its state selects the current step'),
+      field('steps', sel.list({ name: ['Step', sel.text(), true], state: ['When state is', sel.text()] }, 'name'), 'Steps'),
+      row(field('button_label', sel.text(), 'Button label'), field('done_label', sel.text(), 'Done label')),
+      field('tap_action', sel.action(), 'Button action'),
+    ]
+  }
+  static defaults() { return { title: 'Transfer', from_amount: 100, from_unit: 'EUR', to_amount: 108.4, to_unit: 'USD', button_label: 'Transfer', done_label: 'Complete', steps: [{ name: 'Initiated' }, { name: 'Converting' }, { name: 'Sent' }] } }
+  static getStubConfig() { return { title: 'Transfer', from_amount: 100, from_unit: 'EUR', to_amount: 108.4, to_unit: 'USD' } }
+  watched() { const c = this.config; return [c.from_entity, c.to_entity, c.rate_entity, c.status_entity].filter(Boolean) }
+  css() {
+    return `${ROLL_CSS}
+.k-card { padding: 16px; }
+.hd { display: flex; align-items: center; gap: 8px; font: 600 14px/1.2 inherit; color: var(--k-fg); margin-bottom: 14px; }
+.hd .st { margin-left: auto; font: 500 12px/1 inherit; color: var(--k-fg-3); display: inline-flex; align-items: center; gap: 6px; }
+.hd .st i { width: 7px; height: 7px; border-radius: 50%; background: var(--k-fg-3); }
+.hd .st.run i { background: #f59e0b; animation: pulse 1s infinite alternate; } .hd .st.ok i { background: #10b981; }
+@keyframes pulse { to { opacity: .3 } }
+.amts { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 10px; }
+.amt { padding: 12px; border-radius: 14px; background: var(--k-sunken); min-width: 0; }
+.amt small { display: block; font: 500 11px/1 inherit; text-transform: uppercase; letter-spacing: .06em; color: var(--k-fg-3); margin-bottom: 8px; }
+.amt .v { display: inline-flex; font: 600 22px/1 inherit; letter-spacing: -.02em; color: var(--k-fg); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; max-width: 100%; }
+.amt .u { font: 500 12px/1 inherit; color: var(--k-fg-3); margin-left: 4px; }
+.mid { display: grid; justify-items: center; gap: 6px; color: var(--k-fg-3); font: 11px/1.2 inherit; text-align: center; max-width: 72px; }
+.arrow { width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; background: var(--k-raised); border: 1px solid var(--k-line); color: var(--k-fg-2); transition: transform .6s cubic-bezier(.34,1.56,.64,1); }
+.run .arrow { animation: spin 1.4s linear infinite; } @keyframes spin { to { transform: rotate(360deg) } }
+.ok .arrow { background: #10b981; color: #fff; border-color: transparent; }
+.rail { position: relative; display: flex; justify-content: space-between; margin: 18px 6px 4px; }
+.rail .ln { position: absolute; left: 6px; right: 6px; top: 6px; height: 2px; background: var(--k-line); }
+.rail .fill { position: absolute; left: 6px; top: 6px; height: 2px; background: var(--k-accent); width: 0; transition: width .6s cubic-bezier(.22,1,.36,1); }
+.ok .rail .fill { background: #10b981; }
+.sp { position: relative; display: grid; justify-items: center; gap: 6px; font: 500 11px/1.2 inherit; color: var(--k-fg-3); width: 0; }
+.sp i { width: 14px; height: 14px; border-radius: 50%; background: var(--k-bg); border: 2px solid var(--k-line); box-sizing: border-box; transition: background .3s, border-color .3s, transform .3s; }
+.sp span { white-space: nowrap; }
+.sp.done i { background: var(--k-accent); border-color: var(--k-accent); } .ok .sp.done i { background: #10b981; border-color: #10b981; }
+.sp.cur i { transform: scale(1.25); border-color: var(--k-accent); } .sp.cur span, .sp.done span { color: var(--k-fg); }
+.sp.first { justify-items: start; } .sp.last { justify-items: end; }
+.sp.first span { margin-left: -2px; } .sp.last span { margin-right: -2px; }
+.sp span { position: absolute; top: 20px; } .sp.first span { left: 0; } .sp.last span { right: 0; } .sp:not(.first):not(.last) span { left: 50%; translate: -50% 0; }
+.rail { padding-bottom: 22px; }
+.go { margin-top: 16px; width: 100%; height: 40px; border-radius: 10px; border: 0; background: #18181b; color: #fafafa; font: 600 14px/1 inherit; cursor: pointer; }
+:host([dark]) .go { background: #fafafa; color: #18181b; } .go:disabled { opacity: .5; cursor: default; }`
+  }
+  render() {
+    const c = this.config, steps = c.steps || []
+    return `<div class="k-card"><div class="hd">${escapeHtml(c.title)}<span class="st"><i></i><em class="stt"></em></span></div>
+<div class="amts"><div class="amt"><small>From</small><span class="v fv"></span><span class="u fu"></span></div><div class="mid"><span class="arrow">${icon('mdi:swap-horizontal', 18)}</span><span class="rate"></span></div><div class="amt"><small>To</small><span class="v tv"></span><span class="u tu"></span></div></div>
+<div class="rail"><span class="ln"></span><span class="fill"></span>${steps.map((s, k) => `<span class="sp${k === 0 ? ' first' : ''}${k === steps.length - 1 ? ' last' : ''}"><i></i><span>${escapeHtml(s.name)}</span></span>`).join('')}</div>
+${c.button_label ? `<button class="go" type="button">${escapeHtml(c.button_label)}</button>` : ''}</div>`
+  }
+  build() {
+    this.cur = -1
+    const go = this.$('.go')
+    if (go) go.addEventListener('click', () => this.start())
+    this.update()
+  }
+  amount(side) {
+    const c = this.config, h = this.hass, id = c[`${side}_entity`], st = id && h && h.states[id]
+    if (st) { const n = Number(st.state); return { v: Number.isFinite(n) ? formatNumber(h, n, { maximumFractionDigits: 2 }) : st.state, u: st.attributes.unit_of_measurement || '' } }
+    const n = Number(c[`${side}_amount`])
+    return { v: Number.isFinite(n) ? n.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '—', u: c[`${side}_unit`] || '' }
+  }
+  update() {
+    const c = this.config, h = this.hass
+    for (const side of ['from', 'to']) { const a = this.amount(side), k = side[0]; rollDigits(this.$(`.${k}v`), a.v); this.$(`.${k}u`).textContent = a.u }
+    const rs = c.rate_entity && h && h.states[c.rate_entity]
+    this.$('.rate').textContent = rs ? `${rs.state}${rs.attributes.unit_of_measurement ? ' ' + rs.attributes.unit_of_measurement : ''}` : ''
+    const ss = c.status_entity && h && h.states[c.status_entity]
+    if (ss) {
+      const steps = c.steps || [], s = String(ss.state).toLowerCase()
+      const i = steps.findIndex((x) => String(x.state ?? x.name).toLowerCase() === s)
+      this.setStep(i, ss.state)
+    } else if (this.cur < 0) this.setStep(-1)
+  }
+  setStep(i, label) {
+    const c = this.config, steps = c.steps || [], n = steps.length, card = this.$('.k-card')
+    this.cur = i
+    const done = n > 0 && i === n - 1
+    this.$$('.sp').forEach((el, k) => { el.classList.toggle('done', k <= i); el.classList.toggle('cur', k === i && !done) })
+    this.$('.fill').style.width = n > 1 && i >= 0 ? `calc(${(i / (n - 1)) * 100}% - ${(i / (n - 1)) * 12}px)` : '0'
+    card.classList.toggle('run', i >= 0 && !done); card.classList.toggle('ok', done)
+    const st = this.$('.st'); st.classList.toggle('run', i >= 0 && !done); st.classList.toggle('ok', done)
+    this.$('.stt').textContent = done ? c.done_label : i >= 0 ? (label || steps[i].name) : 'Ready'
+    const go = this.$('.go'); if (go) go.disabled = i >= 0 && !done
+    if (done) this.$('.arrow').innerHTML = icon('mdi:check', 18)
+    else this.$('.arrow').innerHTML = icon('mdi:swap-horizontal', 18)
+  }
+  async start() {
+    const c = this.config
+    haptic()
+    if (c.tap_action) runAction(this, this.hass, c.tap_action, c.from_entity)
+    if (c.status_entity) return
+    const n = (c.steps || []).length
+    clearTimeout(this.t)
+    const walk = (i) => { this.setStep(i); if (i < n - 1) this.t = setTimeout(() => walk(i + 1), reducedMotion() ? 300 : 1100); else haptic('success') }
+    walk(0)
+  }
+  disconnected() { clearTimeout(this.t) }
+  getGridOptions() { return { columns: 12, rows: 'auto', min_columns: 6 } }
+}
+
+register(CurrencyTransfer)
+}
+
+// ---- cards/page-flip.js
+{
+/**
+ * Kokonut Page Flip → Lovelace.
+ * A little book: each page holds its own cards. Drag the page edge (or tap
+ * the arrows, or swipe) and the page curls over in 3D to reveal the next.
+ *
+ *   type: custom:kokonut-page-flip
+ *   pages:
+ *     - title: Lights
+ *       cards: [{ type: tile, entity: light.living_room }]
+ *     - title: Climate
+ *       cards: [{ type: thermostat, entity: climate.living_room }]
+ */
+
+class PageFlip extends KokoCard {
+  static tag = 'kokonut-page-flip'
+  static cardName = 'Kokonut Page Flip'
+  static description = 'A book of pages, each holding cards, that curl over in 3D.'
+  static form() {
+    return [
+      field('pages', sel.list({ title: ['Title', sel.text(), true], cards: ['Cards', sel.yaml()] }, 'title'), 'Pages', 'Each page holds a list of card configurations'),
+      field('show_title', sel.bool(), 'Show page titles'),
+    ]
+  }
+  static defaults() { return { show_title: true, pages: [] } }
+  static getStubConfig() { return { pages: [{ title: 'Page one', cards: [{ type: 'markdown', content: 'Drag the corner to turn the page.' }] }, { title: 'Page two', cards: [{ type: 'markdown', content: 'Each page holds any cards.' }] }] } }
+  validate(c) { if (c.pages && !Array.isArray(c.pages)) throw new Error('pages must be a list') }
+  css() {
+    return `.k-card { padding: 14px; }
+.book { position: relative; perspective: 1600px; }
+.pg { position: relative; min-height: 120px; }
+.sheet .pg { background: var(--k-bg); min-height: 100%; }
+.pg[hidden] { display: none; }
+.pg h4 { margin: 0 0 10px; font: 600 13px/1.2 inherit; letter-spacing: .04em; text-transform: uppercase; color: var(--k-fg-3); }
+.sheet { position: absolute; inset: 0; z-index: 5; transform-origin: 0 50%; transform-style: preserve-3d; pointer-events: none; border-radius: 12px; background: var(--k-bg); box-shadow: 0 0 0 1px var(--k-line); overflow: hidden; }
+.sheet .face { position: relative; padding: 0; backface-visibility: hidden; overflow: hidden; }
+.sheet .shade { position: absolute; inset: 0; pointer-events: none; background: linear-gradient(90deg, rgb(0 0 0/0), rgb(0 0 0/.25)); opacity: var(--s, 0); }
+.ctl { display: flex; align-items: center; gap: 8px; margin-top: 12px; }
+.ctl button { width: 32px; height: 32px; border-radius: 8px; border: 1px solid var(--k-line); background: var(--k-raised); color: var(--k-fg); display: grid; place-items: center; cursor: pointer; }
+.ctl button:disabled { opacity: .35; cursor: default; }
+.ctl .n { flex: 1; text-align: center; font: 500 12px/1 inherit; color: var(--k-fg-3); font-variant-numeric: tabular-nums; }
+.corner { position: absolute; right: 0; bottom: 0; width: 44px; height: 44px; z-index: 6; cursor: grab; touch-action: none; background: linear-gradient(225deg, transparent 50%, var(--k-sunken) 50%); border-bottom-right-radius: 12px; }
+.corner::after { content: ''; position: absolute; right: 0; bottom: 0; width: 44px; height: 44px; background: linear-gradient(225deg, transparent 48%, rgb(0 0 0/.08) 50%, transparent 60%); }
+.empty { color: var(--k-fg-3); font-size: 14px; padding: 16px 0; }`
+  }
+  render() {
+    const pages = this.config.pages || []
+    return `<div class="k-card"><div class="book">${pages.length ? pages.map((p, i) => `<section class="pg" data-i="${i}" ${i ? 'hidden' : ''}>${this.config.show_title && p.title ? `<h4>${escapeHtml(p.title)}</h4>` : ''}<div class="body"></div></section>`).join('') : '<div class="empty">Add pages in the editor</div>'}<span class="corner" aria-hidden="true"></span></div>
+<div class="ctl"><button class="prev" type="button" aria-label="Previous page">${icon('mdi:chevron-left', 18)}</button><span class="n"></span><button class="next" type="button" aria-label="Next page">${icon('mdi:chevron-right', 18)}</button></div></div>`
+  }
+  build() {
+    const pages = this.config.pages || []
+    this.i = 0
+    this.nested = pages.map(() => new NestedCards(this))
+    pages.forEach((p, i) => this.nested[i].build(p.cards || (p.card ? [p.card] : []), (els) => this.$(`.pg[data-i="${i}"] .body`).replaceChildren(...els)))
+    this.$('.prev').addEventListener('click', () => this.flip(-1))
+    this.$('.next').addEventListener('click', () => this.flip(1))
+    const book = this.$('.book'); let sx = null
+    book.addEventListener('pointerdown', (e) => { if (e.target.closest('.corner')) { sx = e.clientX; e.target.setPointerCapture(e.pointerId) } })
+    book.addEventListener('pointermove', (e) => { if (sx == null) return; const w = book.clientWidth; this.peel(clamp((sx - e.clientX) / w, 0, 1)) })
+    const up = (e) => { if (sx == null) return; const p = (sx - e.clientX) / book.clientWidth; sx = null; if (p > 0.25 || Math.abs(p) < 0.02) this.flip(1, true); else this.unpeel() }
+    book.addEventListener('pointerup', up); book.addEventListener('pointercancel', up)
+    // swipe anywhere (touch)
+    let ts = null
+    book.addEventListener('touchstart', (e) => { ts = e.touches[0].clientX }, { passive: true })
+    book.addEventListener('touchend', (e) => { if (ts == null) return; const dx = e.changedTouches[0].clientX - ts; ts = null; if (Math.abs(dx) > 60) this.flip(dx < 0 ? 1 : -1) }, { passive: true })
+    this.paint()
+  }
+  hassChanged() { for (const n of this.nested || []) n.hass = this.hass }
+  update() {}
+  paint() {
+    const n = (this.config.pages || []).length
+    this.$('.n').textContent = n ? `${this.i + 1} / ${n}` : ''
+    this.$('.prev').disabled = this.i <= 0; this.$('.next').disabled = this.i >= n - 1
+    const corner = this.$('.corner'); if (corner) corner.style.display = this.i >= n - 1 ? 'none' : ''
+  }
+  // The page itself moves onto the turning sheet, so its live cards turn with it.
+  makeSheet(from) {
+    const src = this.$(`.pg[data-i="${from}"]`), book = this.$('.book')
+    const sheet = document.createElement('div'); sheet.className = 'sheet'
+    const face = document.createElement('div'); face.className = 'face'
+    sheet.style.inset = '0 0 auto 0'
+    sheet._page = src; sheet._home = src.nextSibling
+    src.hidden = false; face.append(src)
+    sheet.append(face, Object.assign(document.createElement('div'), { className: 'shade' }))
+    book.append(sheet)
+    return sheet
+  }
+  dropSheet(s) {
+    if (!s || !s.isConnected) return
+    const pg = s._page, book = this.$('.book'), pages = this.$$('.book > .pg')
+    const after = pages.find((p) => Number(p.dataset.i) > Number(pg.dataset.i))
+    book.insertBefore(pg, after || this.$('.corner'))
+    s.remove()
+  }
+  peel(p) {
+    if (this.i >= (this.config.pages || []).length - 1) return
+    if (!this.sheet) { this.sheet = this.makeSheet(this.i); this.show(this.i + 1) }
+    this.sheet.style.transition = 'none'
+    this.sheet.style.transform = `rotateY(${-p * 180}deg)`; this.sheet.style.setProperty('--s', String(p))
+  }
+  unpeel() {
+    if (!this.sheet) return
+    const s = this.sheet; this.sheet = null
+    s.style.transition = 'transform .4s cubic-bezier(.22,1,.36,1)'; s.style.transform = 'rotateY(0deg)'
+    setTimeout(() => { this.dropSheet(s); this.show(this.i) }, 400)
+  }
+  show(i) { this.$$('.book > .pg').forEach((p) => { p.hidden = Number(p.dataset.i) !== i }) }
+  flip(dir, fromPeel) {
+    const n = (this.config.pages || []).length, to = this.i + dir
+    if (to < 0 || to >= n) { if (fromPeel) this.unpeel(); return }
+    haptic()
+    if (reducedMotion()) { if (this.sheet) { this.dropSheet(this.sheet); this.sheet = null } this.i = to; this.show(to); return this.paint() }
+    if (dir > 0) {
+      const s = this.sheet || this.makeSheet(this.i); this.sheet = null
+      this.show(to)
+      requestAnimationFrame(() => { s.style.transition = 'transform .7s cubic-bezier(.45,.05,.25,1)'; s.style.transform = 'rotateY(-180deg)'; s.style.setProperty('--s', '1') })
+      setTimeout(() => { this.dropSheet(s); this.show(this.i) }, 720)
+    } else {
+      // previous: the earlier page swings back in from the left
+      const s = this.makeSheet(to); s.style.transform = 'rotateY(-180deg)'
+      requestAnimationFrame(() => requestAnimationFrame(() => { s.style.transition = 'transform .7s cubic-bezier(.45,.05,.25,1)'; s.style.transform = 'rotateY(0deg)' }))
+      setTimeout(() => { this.dropSheet(s); this.show(this.i) }, 720)
+    }
+    this.i = to; this.paint()
+  }
+  getGridOptions() { return { columns: 12, rows: 'auto', min_columns: 6 } }
+}
+
+register(PageFlip)
+}
+
+// ---- cards/receipt-printer.js
+{
+/**
+ * Kokonut Receipt Printer → Lovelace.
+ * A thermal receipt that prints out of a slot when it scrolls into view, line
+ * by line. Each line can be a fixed amount or an entity × price (energy kWh ×
+ * tariff, say). Pull the receipt down to tear it off and run an action, or
+ * tap "Reprint".
+ *
+ *   type: custom:kokonut-receipt-printer
+ *   title: Energy today
+ *   currency: €
+ *   lines:
+ *     - { name: Electricity, entity: sensor.energy_today, price: 0.27 }
+ *     - { name: Gas, entity: sensor.gas_today, price: 1.35 }
+ *     - { name: Fixed costs, amount: 0.92 }
+ *   footer: Thank you for saving energy
+ *   tear_action: { action: navigate, navigation_path: /energy }
+ */
+
+class ReceiptPrinter extends KokoCard {
+  static tag = 'kokonut-receipt-printer'
+  static cardName = 'Kokonut Receipt Printer'
+  static description = 'A thermal receipt that prints line by line; pull to tear it off.'
+  static form() {
+    return [
+      row(field('title', sel.text(), 'Title'), field('currency', sel.text(), 'Currency')),
+      field('lines', sel.list({ name: ['Line', sel.text(), true], entity: ['Quantity entity', sel.entity()], price: ['Unit price', sel.number(0, 100000, 0.001)], amount: ['Fixed amount', sel.number(-100000, 100000, 0.01)] }, 'name'), 'Lines'),
+      field('footer', sel.text(), 'Footer'),
+      field('tear_action', sel.action(), 'When torn off'),
+    ]
+  }
+  static defaults() { return { title: 'Receipt', currency: '€', footer: 'Thank you', lines: [] } }
+  static getStubConfig(hass) {
+    const e = hass && Object.keys(hass.states).find((x) => x.startsWith('sensor.') && /energy|kwh/i.test(x + (hass.states[x].attributes.unit_of_measurement || '')))
+    return { title: 'Energy today', lines: [...(e ? [{ name: 'Electricity', entity: e, price: 0.27 }] : []), { name: 'Fixed costs', amount: 0.92 }] }
+  }
+  validate(c) { if (c.lines && !Array.isArray(c.lines)) throw new Error('lines must be a list') }
+  watched() { return (this.config.lines || []).map((l) => l && l.entity).filter(Boolean) }
+  css() {
+    return `.k-card { padding: 14px 14px 0; overflow: hidden; }
+.slot { position: relative; height: 14px; margin: 0 6px; border-radius: 7px; background: #27272a; box-shadow: inset 0 3px 4px rgb(0 0 0/.6); z-index: 2; }
+:host([dark]) .slot { background: #09090b; }
+.clip { position: relative; margin: -7px 18px 0; overflow: hidden; }
+.paper { position: relative; padding: 18px 16px 26px; background: #fdfdfb; color: #27272a; font: 13px/1.55 ui-monospace, 'SF Mono', Menlo, Consolas, monospace; transform: translateY(-100%); box-shadow: 0 6px 14px -6px rgb(0 0 0/.25); touch-action: none; cursor: grab;
+  -webkit-mask: linear-gradient(#000 calc(100% - 8px), transparent 0), conic-gradient(from 135deg at 50% 100%, #000 90deg, transparent 0) 0 100%/12px 8px repeat-x;
+  mask: linear-gradient(#000 calc(100% - 8px), transparent 0), conic-gradient(from 135deg at 50% 100%, #000 90deg, transparent 0) 0 100%/12px 8px repeat-x; }
+.paper::before { content: ''; position: absolute; inset: 0; background: repeating-linear-gradient(transparent 0 3px, rgb(0 0 0/.012) 3px 4px); pointer-events: none; }
+.t { text-align: center; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; }
+.d { text-align: center; color: #71717a; font-size: 11px; margin-bottom: 8px; }
+.hr { border-top: 1px dashed #a1a1aa; margin: 8px 0; }
+.ln { display: flex; gap: 8px; opacity: 0; }
+.ln .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .ln .q { color: #71717a; font-size: 11px; }
+.ln.on { opacity: 1; }
+.tot { display: flex; font-weight: 700; font-size: 15px; }
+.tot span:first-child { flex: 1; }
+.ft { text-align: center; color: #71717a; font-size: 11px; margin-top: 8px; }
+.bar { height: 26px; margin-top: 10px; background: repeating-linear-gradient(90deg, #27272a 0 2px, transparent 2px 3px, #27272a 3px 4px, transparent 4px 7px, #27272a 7px 10px, transparent 10px 11px); opacity: .85; }
+.act { display: flex; justify-content: center; padding: 10px 0 12px; }
+.act button { border: 0; background: none; color: var(--k-fg-3); font: 500 12px/1 inherit; cursor: pointer; }
+.hint { position: absolute; left: 0; right: 0; bottom: 6px; text-align: center; font-size: 10px; color: #a1a1aa; letter-spacing: .08em; }`
+  }
+  render() {
+    const c = this.config, lines = c.lines || []
+    const date = new Date().toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+    return `<div class="k-card"><div class="slot"></div><div class="clip"><div class="paper" role="group" aria-label="${escapeHtml(c.title)}">
+<div class="t">${escapeHtml(c.title)}</div><div class="d">${escapeHtml(date)}</div><div class="hr"></div>
+${lines.map((l, i) => `<div class="ln" data-i="${i}"><span class="nm">${escapeHtml(l.name)} <span class="q"></span></span><span class="v"></span></div>`).join('')}
+<div class="hr"></div><div class="tot"><span>TOTAL</span><span class="sum"></span></div>
+${c.footer ? `<div class="ft">${escapeHtml(c.footer)}</div>` : ''}<div class="bar"></div><div class="hint">PULL TO TEAR ↓</div></div></div>
+<div class="act"><button type="button" class="re">Reprint</button></div></div>`
+  }
+  money(v) { return `${this.config.currency || ''}${v.toFixed(2)}` }
+  line(l) {
+    const h = this.hass, st = l.entity && h && h.states[l.entity]
+    if (st) { const q = Number(st.state); const unit = st.attributes.unit_of_measurement || ''; const price = Number(l.price) || 0; return { v: Number.isFinite(q) ? q * price : 0, q: Number.isFinite(q) ? `${q.toFixed(2)}${unit ? ' ' + unit : ''} × ${price}` : st.state } }
+    return { v: Number(l.amount) || 0, q: '' }
+  }
+  build() {
+    this.io = new IntersectionObserver((es) => { if (es.some((e) => e.isIntersecting) && !this.printed) this.print() }, { threshold: 0.3 })
+    this.io.observe(this.$('.k-card'))
+    this.$('.re').addEventListener('click', () => this.print())
+    const paper = this.$('.paper'); let sy = null
+    paper.addEventListener('pointerdown', (e) => { if (!this.printed) return; sy = e.clientY; paper.setPointerCapture(e.pointerId); paper.style.transition = 'none' })
+    paper.addEventListener('pointermove', (e) => { if (sy == null) return; const d = clamp(e.clientY - sy, 0, 140); paper.style.transform = `translateY(${d}px) rotate(${d / 40}deg)` })
+    const up = (e) => {
+      if (sy == null) return
+      const d = e.clientY - sy; sy = null
+      if (d > 70) this.tear()
+      else { paper.style.transition = 'transform .35s cubic-bezier(.34,1.56,.64,1)'; paper.style.transform = 'translateY(0)' }
+    }
+    paper.addEventListener('pointerup', up); paper.addEventListener('pointercancel', up)
+    this.update()
+  }
+  update() {
+    let sum = 0
+    ;(this.config.lines || []).forEach((l, i) => {
+      const r = this.line(l), el = this.$(`.ln[data-i="${i}"]`)
+      sum += r.v; el.querySelector('.v').textContent = this.money(r.v); el.querySelector('.q').textContent = r.q
+    })
+    this.$('.sum').textContent = this.money(sum)
+  }
+  print() {
+    clearTimeout(this.t)
+    const paper = this.$('.paper'), lines = this.$$('.ln')
+    this.printed = true
+    if (reducedMotion()) { paper.style.transition = 'none'; paper.style.transform = 'translateY(0)'; lines.forEach((l) => l.classList.add('on')); return }
+    lines.forEach((l) => l.classList.remove('on'))
+    paper.style.transition = 'none'; paper.style.transform = 'translateY(-100%)'; paper.style.opacity = '1'
+    void paper.offsetHeight
+    // The paper feeds out in small jerks, like a thermal printer.
+    const steps = 6 + lines.length * 2
+    let k = 0
+    const feed = () => {
+      k++
+      paper.style.transition = 'transform .09s steps(2)'
+      paper.style.transform = `translateY(${-100 + (100 * k) / steps}%)`
+      const shown = Math.floor((k / steps) * (lines.length + 2)) - 1
+      lines.forEach((l, i) => l.classList.toggle('on', i <= shown))
+      if (k < steps) this.t = setTimeout(feed, 110)
+      else { lines.forEach((l) => l.classList.add('on')); haptic('light') }
+    }
+    feed()
+  }
+  tear() {
+    haptic('medium')
+    const paper = this.$('.paper')
+    paper.style.transition = 'transform .5s cubic-bezier(.5,0,.75,0), opacity .5s'
+    paper.style.transform = 'translateY(140%) rotate(8deg)'; paper.style.opacity = '0'
+    if (this.config.tear_action) runAction(this, this.hass, this.config.tear_action)
+    this.t = setTimeout(() => this.print(), 1400)
+  }
+  disconnected() { clearTimeout(this.t); this.io && this.io.disconnect() }
+  getGridOptions() { return { columns: 12, rows: 'auto', min_columns: 6 } }
+}
+
+register(ReceiptPrinter)
+}
+
+// ---- cards/boarding-pass.js
+{
+/**
+ * Kokonut Boarding Pass → Lovelace.
+ * A boarding pass with a perforated stub. Point it at a calendar entity and it
+ * shows the next event (title, time, place); or fill the fields by hand,
+ * optionally from entities. When a value changes the old one is struck
+ * through and the new one rolls in, like a gate change.
+ *
+ *   type: custom:kokonut-boarding-pass
+ *   calendar: calendar.trips              # next event fills the pass
+ *   # …or by hand:
+ *   from: AMS
+ *   from_name: Amsterdam
+ *   to: LIS
+ *   to_name: Lisbon
+ *   time: '14:35'
+ *   gate_entity: sensor.flight_gate       # any field can come from an entity
+ *   seat: 12A
+ *   passenger: Maikel
+ */
+
+const FIELDS = ['from', 'from_name', 'to', 'to_name', 'date', 'time', 'gate', 'seat', 'passenger', 'flight']
+
+class BoardingPass extends KokoCard {
+  static tag = 'kokonut-boarding-pass'
+  static cardName = 'Kokonut Boarding Pass'
+  static description = 'A boarding pass for the next calendar event or a trip; changes roll in with a strikethrough.'
+  static form() {
+    return [
+      field('calendar', sel.entity('calendar'), 'Calendar', 'The next event fills the pass'),
+      row(field('from', sel.text(), 'From (code)'), field('from_name', sel.text(), 'From (name)')),
+      row(field('to', sel.text(), 'To (code)'), field('to_name', sel.text(), 'To (name)')),
+      row(field('date', sel.text(), 'Date'), field('time', sel.text(), 'Time')),
+      row(field('gate', sel.text(), 'Gate'), field('seat', sel.text(), 'Seat')),
+      row(field('flight', sel.text(), 'Flight / ref'), field('passenger', sel.text(), 'Passenger')),
+      row(field('time_entity', sel.entity(), 'Time from entity'), field('gate_entity', sel.entity(), 'Gate from entity')),
+      field('accent', sel.text(), 'Accent colour', 'CSS colour, e.g. #f97316'),
+      field('tap_action', sel.action(), 'Tap action'),
+    ]
+  }
+  static defaults() { return { from: 'AMS', from_name: 'Amsterdam', to: 'LIS', to_name: 'Lisbon', time: '14:35', gate: 'D7', seat: '12A', flight: 'KL 1691', accent: '#f97316' } }
+  static getStubConfig(hass) { const e = hass && Object.keys(hass.states).find((x) => x.startsWith('calendar.')); return e ? { calendar: e } : {} }
+  watched() { const c = this.config; return [c.calendar, ...FIELDS.map((f) => c[`${f}_entity`])].filter(Boolean) }
+  css() {
+    return `.k-card { padding: 14px; container-type: inline-size; }
+.pass { display: flex; border-radius: 18px; overflow: hidden; background: var(--k-raised); box-shadow: 0 0 0 1px var(--k-line), var(--k-shadow); cursor: pointer; }
+.main { flex: 1; min-width: 0; padding: 16px; }
+.top { display: flex; align-items: center; gap: 8px; font: 600 11px/1 inherit; letter-spacing: .12em; text-transform: uppercase; color: var(--acc); }
+.top .ref { margin-left: auto; color: var(--k-fg-3); letter-spacing: .06em; }
+.route { display: grid; grid-template-columns: 1fr auto 1fr; align-items: end; gap: 8px; margin: 14px 0; }
+.code { font: 700 34px/1 inherit; letter-spacing: -.02em; color: var(--k-fg); }
+.nm { font: 12px/1.3 inherit; color: var(--k-fg-3); margin-top: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.r { text-align: right; }
+.plane { display: grid; justify-items: center; gap: 4px; color: var(--acc); padding-bottom: 14px; }
+.plane .dash { width: 60px; border-top: 2px dotted var(--k-line); }
+.meta { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+.meta small { display: block; font: 500 10px/1 inherit; letter-spacing: .1em; text-transform: uppercase; color: var(--k-fg-3); margin-bottom: 4px; }
+.val { position: relative; display: block; height: 1.25em; font: 600 15px/1.25 inherit; color: var(--k-fg); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.val .roll { display: block; }
+.old { position: absolute; right: 0; top: -12px; font: 500 10px/1 inherit; color: #ef4444; text-decoration: line-through; opacity: 0; transition: opacity .3s; }
+.chg .old { opacity: 1; }
+.cell { position: relative; min-width: 0; }
+.chg .val { color: var(--acc); }
+.stub { position: relative; width: 88px; flex: none; padding: 16px 12px; display: flex; flex-direction: column; align-items: center; justify-content: space-between; gap: 10px; background: var(--acc); color: #fff; }
+.stub::before { content: ''; position: absolute; left: -1px; top: 8px; bottom: 8px; border-left: 2px dashed rgb(255 255 255/.5); }
+.stub::after, .stub .n2 { content: ''; position: absolute; left: -9px; width: 18px; height: 18px; border-radius: 50%; background: var(--k-bg); }
+.stub::after { top: -9px; } .stub .n2 { bottom: -9px; }
+.stub .seat { font: 700 22px/1 inherit; } .stub small { font: 500 10px/1 inherit; letter-spacing: .1em; opacity: .85; }
+.qr { width: 52px; height: 52px; background: #fff; border-radius: 6px; padding: 4px; box-sizing: border-box; }
+.qr i { display: block; width: 100%; height: 100%; background: conic-gradient(#000 25%, transparent 0 50%, #000 0 75%, transparent 0) 0 0/8px 8px; opacity: .9; }
+.pas { margin-top: 12px; font: 12px/1.3 inherit; color: var(--k-fg-3); } .pas b { color: var(--k-fg-2); font-weight: 600; }
+@container (max-width: 440px) { .meta { grid-template-columns: repeat(2, minmax(0, 1fr)); row-gap: 12px; } .stub { width: 70px; padding: 14px 8px; } .code { font-size: 26px; } .top .ref { display: none; } .plane .dash { width: 28px; } .qr { width: 44px; height: 44px; } }`
+  }
+  render() {
+    const c = this.config, cell = (k, label) => `<div class="cell" data-f="${k}"><small>${label}</small><span class="old"></span><span class="val"></span></div>`
+    return `<div class="k-card" style="--acc:${escapeHtml(c.accent || '#f97316')}"><div class="pass" role="button" tabindex="0">
+<div class="main"><div class="top">${icon('mdi:airplane', 14)}Boarding pass<span class="ref" data-k="flight"></span></div>
+<div class="route"><div><div class="code" data-k="from"></div><div class="nm" data-k="from_name"></div></div><div class="plane">${icon('mdi:airplane', 18)}<span class="dash"></span></div><div class="r"><div class="code" data-k="to"></div><div class="nm" data-k="to_name"></div></div></div>
+<div class="meta">${cell('date', 'Date')}${cell('time', 'Boards')}${cell('gate', 'Gate')}${cell('seat', 'Seat')}</div>
+<div class="pas" data-pas></div></div>
+<div class="stub"><span class="n2"></span><small>SEAT</small><span class="seat"></span><span class="qr"><i></i></span></div></div></div>`
+  }
+  build() {
+    this.prev = {}
+    const p = this.$('.pass')
+    p.addEventListener('click', () => this.config.tap_action ? this.action('tap_action') : this.config.calendar && this.moreInfo(this.config.calendar))
+    this.update()
+  }
+  values() {
+    const c = this.config, h = this.hass, v = {}
+    for (const f of FIELDS) {
+      const e = c[`${f}_entity`], st = e && h && h.states[e]
+      v[f] = st ? st.state : c[f] != null ? String(c[f]) : ''
+    }
+    const cal = c.calendar && h && h.states[c.calendar]
+    if (cal && cal.attributes.message) {
+      const a = cal.attributes, start = a.start_time ? new Date(a.start_time.replace(' ', 'T')) : null
+      const words = String(a.message).split(/\s*(?:→|->|–| to )\s*/i)
+      if (words.length === 2) { v.from_name = words[0]; v.to_name = words[1]; v.from = words[0].slice(0, 3).toUpperCase(); v.to = words[1].slice(0, 3).toUpperCase() } else { v.to_name = a.message; v.to = String(a.message).replace(/[^A-Za-z]/g, '').slice(0, 3).toUpperCase() || v.to; v.from_name = v.from_name || 'Home'; v.from = c.from || 'HOM' }
+      if (start && !isNaN(start)) { v.date = start.toLocaleDateString(undefined, { day: 'numeric', month: 'short' }); v.time = start.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' }) }
+      if (a.location) v.gate = String(a.location).split(',')[0]
+    }
+    if (!v.date) v.date = new Date().toLocaleDateString(undefined, { day: 'numeric', month: 'short' })
+    return v
+  }
+  update() {
+    const v = this.values()
+    for (const el of this.$$('[data-k]')) el.textContent = v[el.dataset.k] || ''
+    this.$('.stub .seat').textContent = v.seat || '—'
+    this.$('[data-pas]').innerHTML = v.passenger ? `Passenger <b>${escapeHtml(v.passenger)}</b>` : ''
+    for (const cell of this.$$('.cell')) {
+      const f = cell.dataset.f, val = v[f] || '—', box = cell.querySelector('.val'), old = this.prev[f]
+      if (old === undefined) { box.innerHTML = `<span class="roll">${escapeHtml(val)}</span>` } else if (old !== val) {
+        rollSwap(box, escapeHtml(val), { dy: 14 })
+        cell.querySelector('.old').textContent = old; cell.classList.add('chg')
+        clearTimeout(cell._t); cell._t = setTimeout(() => cell.classList.remove('chg'), 30000)
+      }
+      this.prev[f] = val
+    }
+    this.$('.pass').setAttribute('aria-label', `Boarding pass ${v.from} to ${v.to}, ${v.date} ${v.time}, gate ${v.gate}, seat ${v.seat}`)
+  }
+  getGridOptions() { return { columns: 12, rows: 'auto', min_columns: 6 } }
+}
+
+register(BoardingPass)
+}
+
+// ---- cards/split-nav.js
+{
+/**
+ * Kokonut Split Nav → Lovelace.
+ * A segmented navigation bar with a sliding pill. Tap a segment, or drag
+ * across the bar to scrub and let go to jump to that view. The active
+ * segment follows the current dashboard view.
+ *
+ *   type: custom:kokonut-split-nav
+ *   items:
+ *     - { name: Home, icon: mdi:home, path: /lovelace/0 }
+ *     - { name: Cameras, icon: mdi:cctv, path: /lovelace/cameras }
+ *     - { name: Energy, icon: mdi:lightning-bolt, path: /energy }
+ */
+
+class SplitNav extends KokoCard {
+  static tag = 'kokonut-split-nav'
+  static cardName = 'Kokonut Split Nav'
+  static description = 'A segmented navigation bar with a sliding pill; drag across to scrub.'
+  static form() {
+    return [
+      field('items', sel.list({ name: ['Name', sel.text(), true], icon: ['Icon', sel.icon()], path: ['Path', sel.text()], tap_action: ['Action instead', sel.action()] }, 'name'), 'Segments'),
+      field('show_labels', sel.bool(), 'Show labels'),
+    ]
+  }
+  static defaults() { return { show_labels: true, items: [] } }
+  static getStubConfig() { return { items: [{ name: 'Home', icon: 'mdi:home', path: '/lovelace/0' }, { name: 'Energy', icon: 'mdi:lightning-bolt', path: '/energy' }, { name: 'Map', icon: 'mdi:map', path: '/map' }] } }
+  validate(c) { if (c.items && !Array.isArray(c.items)) throw new Error('items must be a list') }
+  css() {
+    return `.k-card { padding: 8px; }
+:host([plain]) .k-card { padding: 0; }
+.bar { position: relative; display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; padding: 4px; border-radius: 14px; background: var(--k-sunken); touch-action: none; user-select: none; -webkit-user-select: none; }
+.pill { position: absolute; top: 4px; bottom: 4px; left: 4px; border-radius: 10px; background: var(--k-raised); box-shadow: 0 1px 3px rgb(0 0 0/.12), 0 0 0 1px var(--k-line); transition: transform .4s cubic-bezier(.34,1.3,.64,1), width .3s; }
+.bar.drag .pill { transition: none; }
+a { position: relative; z-index: 1; display: flex; align-items: center; justify-content: center; gap: 6px; height: 36px; min-width: 0; padding: 0 8px; border-radius: 10px; font: 500 13px/1 inherit; color: var(--k-fg-3); text-decoration: none; cursor: pointer; transition: color .2s; }
+a span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+a.on { color: var(--k-fg); } a.hot { color: var(--k-fg-2); }
+a:focus-visible { outline: 2px solid var(--k-accent); outline-offset: -2px; }
+@media (max-width: 360px) { a span { display: none } }`
+  }
+  render() {
+    const c = this.config
+    return `<div class="k-card"><nav class="bar" aria-label="Views"><span class="pill"></span>${(c.items || []).map((it, i) => `<a data-i="${i}" role="link" tabindex="0" ${it.path ? `href="${escapeHtml(it.path)}"` : ''} aria-label="${escapeHtml(it.name)}">${it.icon ? icon(it.icon, 18) : ''}${c.show_labels !== false ? `<span>${escapeHtml(it.name)}</span>` : ''}</a>`).join('')}</nav></div>`
+  }
+  build() {
+    const bar = this.$('.bar'), n = (this.config.items || []).length
+    if (!n) return
+    this.active = this.fromLocation()
+    const at = (x) => { const r = bar.getBoundingClientRect(); return clamp(Math.floor(((x - r.left - 4) / (r.width - 8)) * n), 0, n - 1) }
+    let drag = null
+    bar.addEventListener('click', (e) => e.preventDefault())
+    bar.addEventListener('pointerdown', (e) => { drag = { x: e.clientX, i: at(e.clientX), moved: false }; bar.setPointerCapture(e.pointerId) })
+    bar.addEventListener('pointermove', (e) => {
+      if (!drag) return
+      if (Math.abs(e.clientX - drag.x) > 6) { drag.moved = true; bar.classList.add('drag') }
+      if (!drag.moved) return
+      const r = bar.getBoundingClientRect(), w = (r.width - 8) / n
+      const x = clamp(e.clientX - r.left - 4 - w / 2, 0, w * (n - 1))
+      this.$('.pill').style.transform = `translateX(${x}px)`
+      const i = at(e.clientX); if (i !== drag.i) { drag.i = i; haptic('selection') }
+      this.$$('a').forEach((a, k) => a.classList.toggle('hot', k === i))
+    })
+    const up = (e) => { if (!drag) return; const i = drag.moved ? drag.i : at(e.clientX); drag = null; bar.classList.remove('drag'); this.$$('a').forEach((a) => a.classList.remove('hot')); this.go(i) }
+    bar.addEventListener('pointerup', up); bar.addEventListener('pointercancel', () => { drag = null; bar.classList.remove('drag'); this.paint() })
+    bar.addEventListener('keydown', (e) => { const a = e.target.closest('a'); if (!a) return; if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); this.go(Number(a.dataset.i)) } if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') { const k = clamp(Number(a.dataset.i) + (e.key === 'ArrowRight' ? 1 : -1), 0, n - 1); this.$$('a')[k].focus() } })
+    this.onLoc = () => { this.active = this.fromLocation(); this.paint() }
+    this.ro = new ResizeObserver(() => this.paint()); this.ro.observe(bar)
+    this.paint()
+  }
+  connected() { if (this.onLoc) { window.addEventListener('location-changed', this.onLoc); window.addEventListener('popstate', this.onLoc) } }
+  disconnected() { window.removeEventListener('location-changed', this.onLoc); window.removeEventListener('popstate', this.onLoc); this.ro && this.ro.disconnect() }
+  fromLocation() {
+    const p = location.pathname, items = this.config.items || []
+    let best = this.active ?? 0, len = -1
+    items.forEach((it, i) => { if (it.path && (p === it.path || p.startsWith(it.path.replace(/\/$/, '') + '/')) && it.path.length > len) { best = i; len = it.path.length } })
+    return best
+  }
+  go(i) {
+    const it = (this.config.items || [])[i]; if (!it) return
+    haptic(); this.active = i; this.paint()
+    if (it.tap_action) return runAction(this, this.hass, it.tap_action)
+    if (it.path) runAction(this, this.hass, { action: 'navigate', navigation_path: it.path })
+  }
+  paint() {
+    const bar = this.$('.bar'), n = (this.config.items || []).length; if (!n) return
+    const w = (bar.clientWidth - 8) / n
+    const pill = this.$('.pill'); pill.style.width = `${w}px`; pill.style.transform = `translateX(${w * this.active}px)`
+    this.$$('a').forEach((a, k) => { a.classList.toggle('on', k === this.active); a.toggleAttribute('aria-current', k === this.active) })
+  }
+  update() {}
+  getGridOptions() { return { columns: 12, rows: 1, min_columns: 6 } }
+}
+
+register(SplitNav)
+}
+
+// ---- cards/account-menu.js
+{
+/**
+ * Kokonut Account Menu → Lovelace.
+ * Your avatar and name (the signed-in Home Assistant user, or a person
+ * entity) that opens a menu of actions. Items marked `confirm` need a short
+ * press-and-hold, for things like "Leave home" or "Restart".
+ *
+ *   type: custom:kokonut-account-menu
+ *   person: person.maikel              # optional: picture + home/away
+ *   items:
+ *     - { name: Profile, icon: mdi:account, tap_action: { action: navigate, navigation_path: /profile } }
+ *     - { name: Leave home, icon: mdi:exit-run, confirm: true, tap_action: { action: perform-action, perform_action: script.leave_home } }
+ */
+
+class AccountMenu extends KokoCard {
+  static tag = 'kokonut-account-menu'
+  static cardName = 'Kokonut Account Menu'
+  static description = 'Your avatar with a menu of actions; risky ones need a press-and-hold.'
+  static form() {
+    return [
+      field('person', sel.entity('person'), 'Person', 'Defaults to the signed-in user'),
+      field('subtitle', sel.text(), 'Subtitle', 'Defaults to home/away'),
+      field('items', sel.list({ name: ['Name', sel.text(), true], icon: ['Icon', sel.icon()], confirm: ['Hold to confirm', sel.bool()], tap_action: ['Action', sel.action()] }, 'name'), 'Menu items'),
+    ]
+  }
+  static defaults() { return { items: [{ name: 'Profile', icon: 'mdi:account-circle', tap_action: { action: 'navigate', navigation_path: '/profile' } }, { name: 'Settings', icon: 'mdi:cog', tap_action: { action: 'navigate', navigation_path: '/config' } }] } }
+  static getStubConfig(hass) { const p = hass && Object.keys(hass.states).find((x) => x.startsWith('person.')); return p ? { person: p } : {} }
+  watched() { return [this.config.person].filter(Boolean) }
+  css() {
+    return `.k-card { position: relative; padding: 10px; overflow: visible; }
+.who { display: flex; align-items: center; gap: 12px; width: 100%; padding: 6px; border: 0; border-radius: 12px; background: none; color: var(--k-fg); cursor: pointer; text-align: left; font: inherit; }
+.who:hover { background: var(--k-sunken); }
+.av { position: relative; width: 40px; height: 40px; flex: none; border-radius: 50%; background: var(--k-accent) center/cover; color: #fff; display: grid; place-items: center; font: 600 15px/1 inherit; }
+.av .dot { position: absolute; right: -1px; bottom: -1px; width: 11px; height: 11px; border-radius: 50%; border: 2px solid var(--k-bg); background: #a1a1aa; } .av .dot.home { background: #10b981; }
+.who b { display: block; font: 600 14px/1.2 inherit; } .who small { font: 12px/1.3 inherit; color: var(--k-fg-3); }
+.who .t { flex: 1; min-width: 0; }
+.chev { color: var(--k-fg-3); transition: transform .25s; display: flex; } .open .chev { transform: rotate(180deg); }
+.menu { position: absolute; left: 10px; right: 10px; top: calc(100% - 6px); z-index: 20; padding: 6px; border-radius: 14px; background: var(--k-raised); border: 1px solid var(--k-line); box-shadow: 0 12px 32px -8px rgb(0 0 0/.35); opacity: 0; transform: translateY(-6px) scale(.98); transform-origin: top; pointer-events: none; transition: opacity .18s, transform .22s cubic-bezier(.22,1,.36,1); }
+.open .menu { opacity: 1; transform: none; pointer-events: auto; }
+.it { position: relative; display: flex; align-items: center; gap: 10px; width: 100%; height: 38px; padding: 0 10px; border: 0; border-radius: 9px; background: none; color: var(--k-fg); font: 500 14px/1 inherit; cursor: pointer; overflow: hidden; text-align: left; }
+.it:hover, .it:focus-visible { background: var(--k-sunken); outline: none; }
+.it ha-icon { color: var(--k-fg-3); } .it .hint { margin-left: auto; font-size: 11px; color: var(--k-fg-3); }
+.it.risky { color: #ef4444; } .it.risky ha-icon { color: #ef4444; }
+.it .fill { position: absolute; inset: 0; background: rgb(239 68 68/.14); transform: scaleX(0); transform-origin: left; }
+.it.holding .fill { transform: scaleX(1); transition: transform var(--hold) linear; }`
+  }
+  render() {
+    const items = this.config.items || []
+    return `<div class="k-card"><button class="who" type="button" aria-haspopup="menu" aria-expanded="false"><span class="av"><span class="ini"></span><span class="dot"></span></span><span class="t"><b></b><small></small></span><span class="chev">${icon('mdi:chevron-down', 18)}</span></button>
+<div class="menu" role="menu">${items.map((it, i) => `<button class="it${it.confirm ? ' risky' : ''}" role="menuitem" type="button" data-i="${i}"><span class="fill"></span>${icon(it.icon || 'mdi:circle-small', 18)}<span>${escapeHtml(it.name)}</span>${it.confirm ? '<span class="hint">Hold</span>' : ''}</button>`).join('')}</div></div>`
+  }
+  build() {
+    const card = this.$('.k-card'), who = this.$('.who')
+    this.toggle = (on) => { card.classList.toggle('open', on); who.setAttribute('aria-expanded', String(on)); if (on) setTimeout(() => { const f = this.$('.it'); f && f.focus() }, 50) }
+    who.addEventListener('click', () => { haptic(); this.toggle(!card.classList.contains('open')) })
+    this.outside = (e) => { if (!e.composedPath().includes(this)) this.toggle(false) }
+    card.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') { this.toggle(false); who.focus() }
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { const its = this.$$('.it'), k = its.indexOf(this.shadowRoot.activeElement); e.preventDefault(); its[(k + (e.key === 'ArrowDown' ? 1 : its.length - 1)) % its.length].focus() }
+    })
+    for (const el of this.$$('.it')) {
+      const it = this.config.items[el.dataset.i], HOLD = 900
+      if (!it.confirm) { el.addEventListener('click', () => this.run(it)); continue }
+      el.style.setProperty('--hold', `${HOLD}ms`)
+      let t = null
+      const start = (e) => { if (e.type === 'keydown' && e.key !== 'Enter' && e.key !== ' ') return; if (e.repeat) return; el.classList.add('holding'); haptic(); t = setTimeout(() => { el.classList.remove('holding'); t = null; haptic('heavy'); this.run(it) }, HOLD) }
+      const stop = () => { if (t) { clearTimeout(t); t = null } el.classList.remove('holding') }
+      el.addEventListener('pointerdown', start); el.addEventListener('keydown', start)
+      for (const ev of ['pointerup', 'pointerleave', 'pointercancel', 'keyup']) el.addEventListener(ev, stop)
+    }
+  }
+  connected() { document.addEventListener('pointerdown', this.outside, true) }
+  disconnected() { document.removeEventListener('pointerdown', this.outside, true) }
+  run(it) { haptic(); this.toggle(false); if (it.tap_action) runAction(this, this.hass, it.tap_action) }
+  update() {
+    const h = this.hass, c = this.config, ps = c.person && h && h.states[c.person]
+    const name = (ps && ps.attributes.friendly_name) || (h && h.user && h.user.name) || 'You'
+    const pic = ps && ps.attributes.entity_picture
+    const av = this.$('.av'); av.style.backgroundImage = pic ? `url("${pic}")` : ''
+    this.$('.ini').textContent = pic ? '' : name.split(/\s+/).map((w) => w[0]).slice(0, 2).join('').toUpperCase()
+    const dot = this.$('.dot'); dot.style.display = ps ? '' : 'none'; dot.classList.toggle('home', ps && ps.state === 'home')
+    this.$('.who b').textContent = name
+    this.$('.who small').textContent = c.subtitle || (ps ? (ps.state === 'home' ? 'Home' : ps.state === 'not_home' ? 'Away' : ps.state) : (h && h.user && h.user.is_admin ? 'Administrator' : 'Signed in'))
+  }
+  getGridOptions() { return { columns: 6, rows: 'auto', min_columns: 4 } }
+}
+
+register(AccountMenu)
+}
+
+// ---- cards/command-palette.js
+{
+/**
+ * Kokonut Command Palette → Lovelace.
+ * A search box that opens a ⌘K palette over the dashboard: type to find any
+ * light, switch, scene, script or view and act on it straight away. Recent
+ * picks float to the top.
+ *
+ *   type: custom:kokonut-command-palette
+ *   placeholder: Search devices, scenes, views…
+ *   shortcut: true                # ⌘K / Ctrl+K opens it
+ *   domains: [light, switch, scene, script, climate, media_player, cover, lock, fan]
+ *   views:
+ *     - { name: Cameras, path: /lovelace/cameras, icon: mdi:cctv }
+ */
+
+const DOMAINS = ['light', 'switch', 'scene', 'script', 'climate', 'media_player', 'cover', 'lock', 'fan', 'input_boolean', 'automation', 'vacuum', 'camera', 'sensor', 'person']
+const RUN = new Set(['scene', 'script', 'button', 'input_button'])
+const TOGGLE = new Set(['light', 'switch', 'input_boolean', 'fan', 'lock', 'cover', 'automation'])
+const MAC = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent)
+
+class CommandPalette extends KokoCard {
+  static tag = 'kokonut-command-palette'
+  static cardName = 'Kokonut Command Palette'
+  static description = 'A ⌘K command palette to find and control any entity or view.'
+  static form() {
+    return [
+      field('placeholder', sel.text(), 'Placeholder'),
+      field('shortcut', sel.bool(), 'Open with ⌘K / Ctrl+K'),
+      field('domains', { select: { multiple: true, mode: 'list', options: DOMAINS } }, 'Search these kinds'),
+      field('views', sel.list({ name: ['Name', sel.text(), true], path: ['Path', sel.text(), true], icon: ['Icon', sel.icon()] }, 'name'), 'Views and pages'),
+    ]
+  }
+  static defaults() { return { placeholder: 'Search devices, scenes, views…', shortcut: true, domains: ['light', 'switch', 'scene', 'script', 'climate', 'media_player', 'cover', 'lock', 'fan'], views: [] } }
+  static getStubConfig() { return {} }
+  css() {
+    return `.k-card { padding: 10px; }
+.box { display: flex; align-items: center; gap: 10px; width: 100%; height: 42px; padding: 0 10px 0 12px; border-radius: 12px; border: 1px solid var(--k-line); background: var(--k-sunken); color: var(--k-fg-3); font: 14px/1 inherit; cursor: text; text-align: left; }
+.box span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } kbd { font: 600 11px/1 ui-sans-serif, system-ui; padding: 4px 6px; border-radius: 6px; background: var(--k-raised); border: 1px solid var(--k-line); color: var(--k-fg-3); }
+.scrim { position: fixed; inset: 0; z-index: 999; display: flex; justify-content: center; align-items: flex-start; padding: 12vh 16px 16px; background: rgb(9 9 11/.45); backdrop-filter: blur(3px); opacity: 0; pointer-events: none; transition: opacity .18s; }
+.scrim.on { opacity: 1; pointer-events: auto; }
+.pal { width: min(560px, 100%); max-height: 70vh; display: flex; flex-direction: column; border-radius: 16px; overflow: hidden; background: var(--k-raised); border: 1px solid var(--k-line); box-shadow: 0 24px 60px -12px rgb(0 0 0/.5); transform: translateY(-8px) scale(.98); transition: transform .22s cubic-bezier(.22,1,.36,1); }
+.on .pal { transform: none; }
+.in { display: flex; align-items: center; gap: 10px; padding: 0 14px; border-bottom: 1px solid var(--k-line); color: var(--k-fg-3); }
+input { flex: 1; height: 50px; border: 0; outline: none; background: none; color: var(--k-fg); font: 16px/1 inherit; }
+.list { overflow: auto; padding: 6px; }
+.grp { padding: 10px 10px 4px; font: 600 11px/1 inherit; letter-spacing: .06em; text-transform: uppercase; color: var(--k-fg-3); }
+.r { display: flex; align-items: center; gap: 12px; width: 100%; padding: 8px 10px; border: 0; border-radius: 10px; background: none; color: var(--k-fg); font: 14px/1.2 inherit; cursor: pointer; text-align: left; }
+.r.sel { background: var(--k-sunken); }
+.r .ic { width: 30px; height: 30px; flex: none; border-radius: 8px; display: grid; place-items: center; background: var(--k-sunken); color: var(--k-fg-2); }
+.r.sel .ic { background: var(--k-raised); } .r.on .ic { color: var(--k-accent); }
+.r .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .r .nm mark { background: none; color: var(--k-accent); font-weight: 600; }
+.r .st { font-size: 12px; color: var(--k-fg-3); white-space: nowrap; } .r .go { font-size: 11px; color: var(--k-fg-3); opacity: 0; } .r.sel .go { opacity: 1; }
+.none { padding: 24px; text-align: center; color: var(--k-fg-3); font-size: 14px; }
+.ft { display: flex; gap: 14px; padding: 8px 14px; border-top: 1px solid var(--k-line); font-size: 11px; color: var(--k-fg-3); }`
+  }
+  render() {
+    const c = this.config
+    return `<div class="k-card"><button class="box" type="button">${icon('mdi:magnify', 18)}<span>${escapeHtml(c.placeholder)}</span>${c.shortcut ? `<kbd>${MAC ? '⌘' : 'Ctrl'} K</kbd>` : ''}</button>
+<div class="scrim" role="dialog" aria-modal="true" aria-label="Command palette"><div class="pal"><div class="in">${icon('mdi:magnify', 20)}<input type="text" autocomplete="off" spellcheck="false" placeholder="${escapeHtml(c.placeholder)}" aria-label="Search"><kbd>Esc</kbd></div><div class="list" role="listbox"></div><div class="ft"><span>↑↓ to move</span><span>↵ to run</span><span>⇧↵ for details</span></div></div></div></div>`
+  }
+  build() {
+    this.alwaysUpdate = true
+    const scrim = this.$('.scrim'), input = this.$('input')
+    this.$('.box').addEventListener('click', () => this.open())
+    scrim.addEventListener('pointerdown', (e) => { if (e.target === scrim) this.close() })
+    input.addEventListener('input', () => { this.sel = 0; this.list() })
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') { e.stopPropagation(); this.close() }
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); const n = this.results.length; if (n) { this.sel = (this.sel + (e.key === 'ArrowDown' ? 1 : n - 1)) % n; this.mark() } }
+      if (e.key === 'Enter') { e.preventDefault(); const r = this.results[this.sel]; if (r) this.pick(r, e.shiftKey) }
+    })
+    this.$('.list').addEventListener('click', (e) => { const b = e.target.closest('.r'); if (b) this.pick(this.results[b.dataset.i], e.shiftKey) })
+    this.$('.list').addEventListener('pointermove', (e) => { const b = e.target.closest('.r'); if (b && Number(b.dataset.i) !== this.sel) { this.sel = Number(b.dataset.i); this.mark() } })
+    this.onKey = (e) => { if (this.config.shortcut && (MAC ? e.metaKey : e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); this.open() } }
+  }
+  connected() { window.addEventListener('keydown', this.onKey) }
+  disconnected() { window.removeEventListener('keydown', this.onKey); document.documentElement.style.overflow = '' }
+  get recents() { try { return JSON.parse(localStorage.getItem('kokohome:palette') || '[]') } catch (_) { return [] } }
+  set recents(v) { try { localStorage.setItem('kokohome:palette', JSON.stringify(v.slice(0, 6))) } catch (_) { /* private mode */ } }
+  open() {
+    haptic(); this.sel = 0
+    const s = this.$('.scrim'); s.classList.add('on'); this.$('input').value = ''; this.list()
+    setTimeout(() => this.$('input').focus(), 30)
+  }
+  close() { this.$('.scrim').classList.remove('on'); this.$('.box').focus() }
+  all() {
+    const h = this.hass, doms = new Set(this.config.domains && this.config.domains.length ? this.config.domains : DOMAINS), out = []
+    for (const v of this.config.views || []) out.push({ kind: 'view', id: `view:${v.path}`, name: v.name, icon: v.icon || 'mdi:view-dashboard', path: v.path, grp: 'Views' })
+    if (h) for (const [id, st] of Object.entries(h.states)) { if (!doms.has(domainOf(id)) || st.attributes.hidden) continue; out.push({ kind: 'entity', id, name: friendlyName(st, id), st, grp: domainOf(id) }) }
+    return out
+  }
+  score(name, q) {
+    const n = name.toLowerCase(); if (!q) return 1
+    if (n.startsWith(q)) return 100 - n.length / 100
+    const i = n.indexOf(q); if (i >= 0) return 60 - i
+    // fuzzy: all letters in order
+    let k = 0; for (const ch of n) if (ch === q[k]) k++
+    return k === q.length ? 10 : 0
+  }
+  list() {
+    const q = this.$('input').value.trim().toLowerCase(), rec = this.recents, all = this.all()
+    let res
+    if (!q) { res = rec.map((id) => all.find((r) => r.id === id)).filter(Boolean).map((r) => ({ ...r, grp: 'Recent' })); res.push(...all.filter((r) => r.kind === 'view' || RUN.has(domainOf(r.id))).filter((r) => !rec.includes(r.id)).slice(0, 8).map((r) => ({ ...r, grp: r.kind === 'view' ? 'Views' : 'Quick actions' }))) } else res = all.map((r) => ({ ...r, s: this.score(r.name, q) + (rec.includes(r.id) ? 5 : 0) })).filter((r) => r.s > 0).sort((a, b) => b.s - a.s).slice(0, 30)
+    this.results = res
+    const hl = (name) => { if (!q) return escapeHtml(name); const i = name.toLowerCase().indexOf(q); return i < 0 ? escapeHtml(name) : `${escapeHtml(name.slice(0, i))}<mark>${escapeHtml(name.slice(i, i + q.length))}</mark>${escapeHtml(name.slice(i + q.length))}` }
+    let last = null, html = ''
+    res.forEach((r, i) => {
+      const grp = q ? (r.kind === 'view' ? 'Views' : r.grp.replace(/_/g, ' ')) : r.grp
+      if (grp !== last) { html += `<div class="grp">${escapeHtml(grp)}</div>`; last = grp }
+      const d = r.kind === 'entity' ? domainOf(r.id) : 'view'
+      const verb = r.kind === 'view' ? 'Open' : RUN.has(d) ? 'Run' : TOGGLE.has(d) ? 'Toggle' : 'Details'
+      const on = r.st && ['on', 'open', 'unlocked', 'playing', 'heat', 'cool'].includes(r.st.state)
+      html += `<button class="r${on ? ' on' : ''}" type="button" role="option" data-i="${i}"><span class="ic">${icon(r.icon || entityIcon(r.st, 'mdi:circle'), 18)}</span><span class="nm">${hl(r.name)}</span><span class="st">${r.st && !RUN.has(d) ? escapeHtml(formatState(this.hass, r.st)) : ''}</span><span class="go">${verb} ↵</span></button>`
+    })
+    this.$('.list').innerHTML = html || '<div class="none">Nothing found</div>'
+    this.mark()
+  }
+  mark() { this.$$('.r').forEach((b) => { const on = Number(b.dataset.i) === this.sel; b.classList.toggle('sel', on); b.setAttribute('aria-selected', String(on)); if (on) b.scrollIntoView({ block: 'nearest' }) }) }
+  pick(r, details) {
+    haptic()
+    this.recents = [r.id, ...this.recents.filter((x) => x !== r.id)]
+    if (r.kind === 'view') { this.close(); return runAction(this, this.hass, { action: 'navigate', navigation_path: r.path }) }
+    const d = domainOf(r.id)
+    if (details || (!RUN.has(d) && !TOGGLE.has(d))) { this.close(); return this.moreInfo(r.id) }
+    toggleEntity(this.hass, r.id)
+    if (RUN.has(d)) this.close(); else setTimeout(() => this.list(), 250)
+  }
+  update() { if (this.$('.scrim.on')) this.list() }
+  getGridOptions() { return { columns: 12, rows: 1, min_columns: 6 } }
+}
+
+register(CommandPalette)
+}
+
+// ---- cards/smooth-drawer.js
+{
+/**
+ * Kokonut Smooth Drawer → Lovelace.
+ * A button that pulls up a bottom sheet holding any cards. Drag the handle to
+ * resize it or flick it away; tap outside or press Esc to close. Good for
+ * keeping rarely used controls one tap away without making the view longer.
+ *
+ *   type: custom:kokonut-smooth-drawer
+ *   name: More living room controls
+ *   icon: mdi:tune-variant
+ *   title: Living room
+ *   cards:
+ *     - { type: tile, entity: light.living_room, features: [{ type: light-brightness }] }
+ *     - { type: thermostat, entity: climate.living_room }
+ */
+
+class SmoothDrawer extends KokoCard {
+  static tag = 'kokonut-smooth-drawer'
+  static cardName = 'Kokonut Smooth Drawer'
+  static description = 'A button that pulls up a draggable bottom sheet holding any cards.'
+  static form() {
+    return [
+      row(field('name', sel.text(), 'Button label'), field('icon', sel.icon())),
+      row(field('title', sel.text(), 'Sheet title'), field('description', sel.text(), 'Sheet subtitle')),
+      field('cards', sel.yaml(), 'Cards in the sheet', 'A list of card configurations'),
+      field('height', sel.number(30, 95, 1, '%'), 'Sheet height'),
+    ]
+  }
+  static defaults() { return { name: 'Open drawer', icon: 'mdi:tune-variant', height: 70, cards: [] } }
+  static getStubConfig() { return { name: 'More controls', title: 'More controls', cards: [{ type: 'markdown', content: 'Put any cards here.' }] } }
+  validate(c) { if (c.cards && !Array.isArray(c.cards)) throw new Error('cards must be a list') }
+  css() {
+    return `.k-card { padding: 10px; }
+.open { display: flex; align-items: center; gap: 10px; width: 100%; height: 48px; padding: 0 14px; border-radius: 12px; border: 1px solid var(--k-line); background: var(--k-raised); color: var(--k-fg); font: 500 14px/1 inherit; cursor: pointer; text-align: left; }
+.open span { flex: 1; } .open .ch { color: var(--k-fg-3); display: flex; }
+.scrim { position: fixed; inset: 0; z-index: 998; background: rgb(0 0 0/.4); opacity: 0; pointer-events: none; transition: opacity .3s; }
+.sheet { position: fixed; left: 0; right: 0; bottom: 0; z-index: 999; margin: 0 auto; width: min(640px, 100%); height: var(--sh); display: flex; flex-direction: column; border-radius: 20px 20px 0 0; background: var(--k-bg, #fff); box-shadow: 0 -10px 40px rgb(0 0 0/.25); transform: translateY(105%); transition: transform .45s cubic-bezier(.32,.72,0,1); visibility: hidden; }
+.on .scrim { opacity: 1; pointer-events: auto; } .on .sheet { transform: translateY(var(--y, 0px)); visibility: visible; }
+.sheet.drag { transition: none; }
+.grab { flex: none; padding: 10px 0 6px; display: grid; place-items: center; cursor: grab; touch-action: none; }
+.grab i { width: 40px; height: 5px; border-radius: 3px; background: var(--k-line); }
+.hd { flex: none; padding: 0 18px 10px; } .hd b { display: block; font: 600 17px/1.2 inherit; color: var(--k-fg); } .hd small { font: 13px/1.3 inherit; color: var(--k-fg-3); }
+.body { flex: 1; overflow: auto; overscroll-behavior: contain; padding: 0 12px calc(16px + env(safe-area-inset-bottom)); display: grid; gap: 8px; align-content: start; }
+.x { position: absolute; top: 10px; right: 12px; width: 30px; height: 30px; border-radius: 50%; border: 0; background: var(--k-sunken); color: var(--k-fg-2); display: grid; place-items: center; cursor: pointer; }`
+  }
+  render() {
+    const c = this.config
+    return `<div class="k-card"><button class="open" type="button" aria-haspopup="dialog">${icon(c.icon, 20)}<span>${escapeHtml(c.name)}</span><span class="ch">${icon('mdi:chevron-up', 20)}</span></button>
+<div class="wrap"><div class="scrim"></div><div class="sheet" role="dialog" aria-modal="true" aria-label="${escapeHtml(c.title || c.name)}" style="--sh:${clamp(Number(c.height) || 70, 30, 95)}vh"><div class="grab" aria-hidden="true"><i></i></div><button class="x" type="button" aria-label="Close">${icon('mdi:close', 16)}</button>
+${c.title || c.description ? `<div class="hd"><b>${escapeHtml(c.title || '')}</b><small>${escapeHtml(c.description || '')}</small></div>` : ''}<div class="body"></div></div></div></div>`
+  }
+  build() {
+    const wrap = this.$('.wrap'), sheet = this.$('.sheet')
+    this.nested = new NestedCards(this)
+    this.$('.open').addEventListener('click', () => this.show(true))
+    this.$('.x').addEventListener('click', () => this.show(false))
+    this.$('.scrim').addEventListener('click', () => this.show(false))
+    sheet.addEventListener('keydown', (e) => { if (e.key === 'Escape') this.show(false) })
+    let d = null
+    const grab = this.$('.grab')
+    grab.addEventListener('pointerdown', (e) => { d = { y: e.clientY, t: performance.now(), dy: 0 }; grab.setPointerCapture(e.pointerId); sheet.classList.add('drag') })
+    grab.addEventListener('pointermove', (e) => { if (!d) return; d.dy = e.clientY - d.y; const y = d.dy < 0 ? d.dy / 4 : d.dy; sheet.style.setProperty('--y', `${y}px`) })
+    const up = () => {
+      if (!d) return
+      const v = d.dy / Math.max(1, performance.now() - d.t), far = d.dy > sheet.clientHeight * 0.3; d = null
+      sheet.classList.remove('drag'); sheet.style.setProperty('--y', '0px')
+      if (far || v > 0.5) this.show(false)
+    }
+    grab.addEventListener('pointerup', up); grab.addEventListener('pointercancel', up)
+    void wrap
+  }
+  async show(on) {
+    haptic()
+    if (on && !this.built) { this.built = true; await this.nested.build(this.config.cards || [], (els) => this.$('.body').replaceChildren(...els)); this.nested.hass = this.hass }
+    this.$('.k-card').classList.toggle('on', on)
+    document.documentElement.style.overflow = on ? 'hidden' : ''
+    if (on) setTimeout(() => this.$('.x').focus(), reducedMotion() ? 0 : 300)
+    else this.$('.open').focus()
+  }
+  hassChanged() { if (this.nested && this.built) this.nested.hass = this.hass }
+  disconnected() { document.documentElement.style.overflow = '' }
+  update() {}
+  getGridOptions() { return { columns: 12, rows: 1, min_columns: 6 } }
+}
+
+register(SmoothDrawer)
+}
+
+// ---- cards/marking-menu.js
+{
+/**
+ * Kokonut Marking Menu → Lovelace.
+ * Press and hold (or right-click) to open a radial menu of up to eight
+ * actions around your finger; slide towards one and let go. Once you know
+ * the directions you can just flick without waiting for the menu. A short
+ * tap runs the main action (toggle the entity by default).
+ *
+ *   type: custom:kokonut-marking-menu
+ *   entity: light.living_room
+ *   items:
+ *     - { name: Bright, icon: mdi:brightness-7, tap_action: { action: perform-action, perform_action: light.turn_on, data: { brightness_pct: 100 } } }
+ *     - { name: Dim, icon: mdi:brightness-4, tap_action: { action: perform-action, perform_action: light.turn_on, data: { brightness_pct: 20 } } }
+ *     - { name: Off, icon: mdi:power, tap_action: { action: perform-action, perform_action: light.turn_off } }
+ *     - { name: Details, icon: mdi:dots-horizontal, tap_action: { action: more-info } }
+ */
+
+class MarkingMenu extends KokoCard {
+  static tag = 'kokonut-marking-menu'
+  static cardName = 'Kokonut Marking Menu'
+  static description = 'Press and hold for a radial menu of up to eight actions; flick to pick.'
+  static form() {
+    return [
+      field('entity', sel.entity(), 'Entity'),
+      row(field('name', sel.text(), 'Name'), field('icon', sel.icon())),
+      field('items', sel.list({ name: ['Name', sel.text(), true], icon: ['Icon', sel.icon()], tap_action: ['Action', sel.action()] }, 'name'), 'Menu items (up to 8, clockwise from the top)'),
+      field('tap_action', sel.action(), 'Short tap'),
+    ]
+  }
+  static defaults() { return { items: [] } }
+  static getStubConfig(hass) {
+    const e = hass && Object.keys(hass.states).find((x) => x.startsWith('light.'))
+    return { ...(e ? { entity: e } : {}), items: [{ name: 'Bright', icon: 'mdi:brightness-7', tap_action: { action: 'perform-action', perform_action: 'light.turn_on', data: { brightness_pct: 100 } } }, { name: 'Off', icon: 'mdi:power', tap_action: { action: 'perform-action', perform_action: 'light.turn_off' } }, { name: 'Dim', icon: 'mdi:brightness-4', tap_action: { action: 'perform-action', perform_action: 'light.turn_on', data: { brightness_pct: 20 } } }, { name: 'Details', icon: 'mdi:dots-horizontal', tap_action: { action: 'more-info' } }] }
+  }
+  validate(c) { if (c.items && !Array.isArray(c.items)) throw new Error('items must be a list') }
+  css() {
+    return `.k-card { position: relative; padding: 12px; overflow: visible; }
+.pad { position: relative; display: flex; align-items: center; gap: 12px; padding: 12px; border-radius: 14px; background: var(--k-sunken); cursor: pointer; user-select: none; -webkit-user-select: none; touch-action: none; -webkit-touch-callout: none; }
+.pad .ic { width: 40px; height: 40px; border-radius: 12px; display: grid; place-items: center; background: var(--k-raised); color: var(--k-fg-2); transition: color .2s; }
+.pad.on .ic { color: var(--k-accent); }
+.pad b { display: block; font: 600 14px/1.2 inherit; color: var(--k-fg); } .pad small { font: 12px/1.3 inherit; color: var(--k-fg-3); }
+.pad .t { flex: 1; min-width: 0; } .pad .h { font: 11px/1.2 inherit; color: var(--k-fg-3); text-align: right; }
+.ring { position: fixed; z-index: 999; width: 0; height: 0; pointer-events: none; }
+.ring .hub { position: absolute; left: -22px; top: -22px; width: 44px; height: 44px; border-radius: 50%; background: rgb(24 24 27/.85); box-shadow: 0 0 0 1px rgb(255 255 255/.1); transform: scale(0); transition: transform .2s cubic-bezier(.34,1.56,.64,1); }
+.ring .ln { position: absolute; left: 0; top: 0; height: 2px; width: 0; background: var(--k-accent); transform-origin: 0 50%; border-radius: 1px; }
+.ring .opt { position: absolute; left: 0; top: 0; display: flex; flex-direction: column; align-items: center; gap: 4px; transform: translate(-50%, -50%) scale(.4); opacity: 0; transition: transform .22s cubic-bezier(.34,1.56,.64,1), opacity .15s; transition-delay: var(--d); }
+.ring .opt span:first-child { width: 46px; height: 46px; border-radius: 50%; display: grid; place-items: center; background: var(--k-raised, #fff); color: var(--k-fg, #18181b); box-shadow: 0 8px 20px -6px rgb(0 0 0/.4), 0 0 0 1px var(--k-line); transition: background .15s, color .15s, transform .15s; }
+.ring .opt span:last-child { font: 600 11px/1 inherit; padding: 3px 6px; border-radius: 6px; background: rgb(24 24 27/.8); color: #fff; white-space: nowrap; }
+.ring.on .hub { transform: scale(1); }
+.ring.on .opt { transform: translate(calc(-50% + var(--x)), calc(-50% + var(--y))) scale(1); opacity: 1; }
+.ring .opt.hot span:first-child { background: var(--k-accent); color: #fff; transform: scale(1.12); }`
+  }
+  render() {
+    const items = (this.config.items || []).slice(0, 8)
+    return `<div class="k-card"><div class="pad" role="button" tabindex="0" aria-haspopup="menu"><span class="ic"></span><span class="t"><b></b><small></small></span><span class="h">Hold for<br>more</span></div>
+<div class="ring" aria-hidden="true"><span class="hub"></span><span class="ln"></span>${items.map((it, i) => { const a = (i / items.length) * Math.PI * 2 - Math.PI / 2, R = 84; return `<span class="opt" data-i="${i}" style="--x:${(Math.cos(a) * R).toFixed(1)}px;--y:${(Math.sin(a) * R).toFixed(1)}px;--d:${i * 18}ms"><span>${icon(it.icon || 'mdi:circle-small', 20)}</span><span>${escapeHtml(it.name)}</span></span>` }).join('')}</div></div>`
+  }
+  build() {
+    const pad = this.$('.pad'), ring = this.$('.ring'), items = (this.config.items || []).slice(0, 8), HOLD = 320
+    let s = null
+    const pick = (dx, dy) => { if (!items.length || Math.hypot(dx, dy) < 30) return -1; let a = Math.atan2(dy, dx) + Math.PI / 2; if (a < 0) a += Math.PI * 2; return Math.round(a / ((Math.PI * 2) / items.length)) % items.length }
+    const openRing = () => { s.open = true; ring.style.left = `${s.x}px`; ring.style.top = `${s.y}px`; ring.classList.add('on'); haptic('medium') }
+    const hot = (i) => { if (i === s.hot) return; s.hot = i; this.$$('.opt').forEach((o, k) => o.classList.toggle('hot', k === i)); if (i >= 0) haptic('selection') }
+    pad.addEventListener('pointerdown', (e) => {
+      if (e.button === 2) return
+      s = { x: e.clientX, y: e.clientY, open: false, hot: -1 }; pad.setPointerCapture(e.pointerId)
+      s.t = setTimeout(() => s && openRing(), HOLD)
+    })
+    pad.addEventListener('pointermove', (e) => {
+      if (!s) return
+      const dx = e.clientX - s.x, dy = e.clientY - s.y
+      // flicking out before the menu shows still works (expert mode)
+      if (!s.open && Math.hypot(dx, dy) > 12) { clearTimeout(s.t); openRing() }
+      if (s.open) { hot(pick(dx, dy)); const ln = this.$('.ln'); ln.style.width = `${Math.min(84, Math.hypot(dx, dy))}px`; ln.style.transform = `rotate(${Math.atan2(dy, dx)}rad)` }
+    })
+    const end = () => {
+      if (!s) return
+      clearTimeout(s.t)
+      const { open, hot: h } = s; s = null
+      ring.classList.remove('on'); this.$('.ln').style.width = '0'; this.$$('.opt').forEach((o) => o.classList.remove('hot'))
+      if (!open) { haptic(); return this.press() }
+      if (h >= 0) { haptic('success'); runAction(this, this.hass, items[h].tap_action, this.config.entity) }
+    }
+    pad.addEventListener('pointerup', end); pad.addEventListener('pointercancel', () => { if (s) { clearTimeout(s.t); s = null } ring.classList.remove('on') })
+    pad.addEventListener('contextmenu', (e) => { e.preventDefault() })
+    pad.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); this.press() } })
+  }
+  update() {
+    const c = this.config, h = this.hass, st = this.stateObj
+    this.$('.pad').classList.toggle('on', isActive(st))
+    this.$('.ic').innerHTML = icon(c.icon || entityIcon(st, 'mdi:gesture-tap-hold'), 22)
+    this.$('.pad b').textContent = c.name || friendlyName(st, 'Marking menu')
+    this.$('.pad small').textContent = st ? formatState(h, st) : `${(c.items || []).length} actions`
+  }
+  getGridOptions() { return { columns: 12, rows: 'auto', min_columns: 6 } }
+}
+
+register(MarkingMenu)
+}
+
+// ---- cards/scroll-index.js
+{
+/**
+ * Kokonut Scroll Index → Lovelace.
+ * A scrolling panel of sections with a tick rail at the side, like the index
+ * of a contacts list. The rail shows where you are; ticks swell under your
+ * pointer and the section name pops out. Tap or drag on the rail to jump.
+ *
+ *   type: custom:kokonut-scroll-index
+ *   height: 420
+ *   sections:
+ *     - title: Living room
+ *       cards: [{ type: tile, entity: light.living_room }]
+ *     - title: Kitchen
+ *       cards: [{ type: tile, entity: light.kitchen }]
+ */
+
+class ScrollIndex extends KokoCard {
+  static tag = 'kokonut-scroll-index'
+  static cardName = 'Kokonut Scroll Index'
+  static description = 'Scrolling sections of cards with a tick-rail index to jump between them.'
+  static form() {
+    return [
+      field('sections', sel.list({ title: ['Title', sel.text(), true], cards: ['Cards', sel.yaml()] }, 'title'), 'Sections'),
+      field('height', sel.number(200, 900, 10, 'px'), 'Height'),
+    ]
+  }
+  static defaults() { return { height: 420, sections: [] } }
+  static getStubConfig() { return { sections: ['Living room', 'Kitchen', 'Bedroom'].map((t) => ({ title: t, cards: [{ type: 'markdown', content: `Cards for the ${t.toLowerCase()}` }] })) } }
+  validate(c) { if (c.sections && !Array.isArray(c.sections)) throw new Error('sections must be a list') }
+  css() {
+    return `.k-card { position: relative; padding: 0; }
+.sc { height: var(--h); overflow: auto; overscroll-behavior: contain; padding: 4px 44px 16px 14px; scroll-behavior: smooth; scrollbar-width: none; }
+.sc::-webkit-scrollbar { display: none; }
+@media (prefers-reduced-motion: reduce) { .sc { scroll-behavior: auto } }
+section { padding-top: 10px; }
+section h4 { position: sticky; top: -4px; z-index: 2; margin: 0 -4px 8px; padding: 8px 4px; font: 600 13px/1 inherit; letter-spacing: .04em; text-transform: uppercase; color: var(--k-fg-3); background: linear-gradient(var(--k-bg) 70%, transparent); }
+section .body { display: grid; gap: 8px; }
+.rail { position: absolute; top: 12px; bottom: 12px; right: 6px; width: 30px; display: flex; flex-direction: column; justify-content: space-between; align-items: flex-end; touch-action: none; cursor: pointer; }
+.tk { position: relative; height: 2px; width: 8px; border-radius: 1px; background: var(--k-line); transition: width .15s, background .15s; }
+.tk.sec { width: 14px; background: var(--k-fg-3); }
+.tk.cur { background: var(--k-accent); width: 18px; }
+.tip { position: absolute; right: 36px; transform: translateY(-50%); padding: 5px 9px; border-radius: 8px; background: #18181b; color: #fafafa; font: 600 12px/1 inherit; white-space: nowrap; pointer-events: none; opacity: 0; transition: opacity .15s; }
+:host([dark]) .tip { background: #fafafa; color: #18181b; }
+.rail.hover + .tip, .tip.on { opacity: 1; }`
+  }
+  render() {
+    const secs = this.config.sections || []
+    return `<div class="k-card"><div class="sc" style="--h:${Number(this.config.height) || 420}px">${secs.map((s, i) => `<section data-i="${i}"><h4>${escapeHtml(s.title)}</h4><div class="body"></div></section>`).join('') || '<p style="color:var(--k-fg-3)">Add sections in the editor</p>'}</div>
+<div class="rail" role="navigation" aria-label="Sections"></div><span class="tip"></span></div>`
+  }
+  build() {
+    const secs = this.config.sections || [], sc = this.$('.sc'), rail = this.$('.rail'), tip = this.$('.tip')
+    this.nested = secs.map(() => new NestedCards(this))
+    secs.forEach((s, i) => this.nested[i].build(s.cards || [], (els) => this.$(`section[data-i="${i}"] .body`).replaceChildren(...els)))
+    // ~4 ticks per section; section ticks are longer
+    const per = 4, n = Math.max(1, secs.length) * per
+    rail.innerHTML = Array.from({ length: n }, (_, k) => `<i class="tk${k % per === 0 ? ' sec' : ''}" data-k="${k}"></i>`).join('')
+    const ticks = this.$$('.tk')
+    const secAt = (y) => { const r = rail.getBoundingClientRect(); return clamp(Math.floor(((y - r.top) / r.height) * secs.length), 0, secs.length - 1) }
+    const swell = (y) => { const r = rail.getBoundingClientRect(); ticks.forEach((t, k) => { const ty = r.top + (k / (n - 1)) * r.height, d = Math.abs(ty - y); t.style.width = d < 40 ? `${8 + (1 - d / 40) * 16}px` : '' }) }
+    const showTip = (y, i) => { const r = this.$('.k-card').getBoundingClientRect(); tip.style.top = `${y - r.top}px`; tip.textContent = secs[i] ? secs[i].title : ''; tip.classList.add('on') }
+    const jump = (i) => { const el = this.$(`section[data-i="${i}"]`); if (el) sc.scrollTop = el.offsetTop - 4 }
+    let down = false, last = -1
+    rail.addEventListener('pointermove', (e) => { swell(e.clientY); const i = secAt(e.clientY); showTip(e.clientY, i); if (down && i !== last) { last = i; haptic('selection'); jump(i) } })
+    rail.addEventListener('pointerdown', (e) => { down = true; rail.setPointerCapture(e.pointerId); last = secAt(e.clientY); jump(last); showTip(e.clientY, last); haptic() })
+    const leave = () => { down = false; tip.classList.remove('on'); ticks.forEach((t) => (t.style.width = '')) }
+    rail.addEventListener('pointerup', leave); rail.addEventListener('pointerleave', () => { if (!down) leave() }); rail.addEventListener('pointercancel', leave)
+    sc.addEventListener('scroll', () => this.mark(), { passive: true })
+    this.mark()
+  }
+  mark() {
+    const sc = this.$('.sc'), ticks = this.$$('.tk'), n = ticks.length
+    const max = Math.max(1, sc.scrollHeight - sc.clientHeight), k = Math.round((sc.scrollTop / max) * (n - 1))
+    ticks.forEach((t, j) => t.classList.toggle('cur', j === k))
+  }
+  hassChanged() { for (const n of this.nested || []) n.hass = this.hass }
+  update() {}
+  getGridOptions() { return { columns: 12, rows: 'auto', min_columns: 6 } }
+}
+
+register(ScrollIndex)
+}
+
+// ---- cards/stack-panel.js
+{
+/**
+ * Kokonut Stack Panel → Lovelace.
+ * A settings-style list that drills down: tap a row to slide in its own page
+ * of rows (or cards), with a back button and a breadcrumb title. Rows with a
+ * toggleable entity get a switch; others show their state.
+ *
+ *   type: custom:kokonut-stack-panel
+ *   title: House
+ *   rows:
+ *     - name: Living room
+ *       icon: mdi:sofa
+ *       rows:
+ *         - { entity: light.living_room }
+ *         - { entity: media_player.tv }
+ *     - name: Climate
+ *       icon: mdi:thermostat
+ *       cards: [{ type: thermostat, entity: climate.living_room }]
+ *     - { entity: lock.front_door }
+ */
+
+const SWITCHES = new Set(['light', 'switch', 'fan', 'input_boolean', 'automation', 'siren'])
+
+class StackPanel extends KokoCard {
+  static tag = 'kokonut-stack-panel'
+  static cardName = 'Kokonut Stack Panel'
+  static description = 'A settings-style list that drills down into pages of rows or cards.'
+  static form() {
+    return [
+      field('title', sel.text(), 'Title'),
+      field('rows', sel.list({ name: ['Name', sel.text()], icon: ['Icon', sel.icon()], entity: ['Entity', sel.entity()], rows: ['Sub-rows', sel.yaml()], cards: ['Cards on its page', sel.yaml()], tap_action: ['Tap action', sel.action()] }, 'name'), 'Rows', 'A row with sub-rows or cards opens its own page'),
+    ]
+  }
+  static defaults() { return { title: 'Settings', rows: [] } }
+  static getStubConfig(hass) {
+    const ids = hass ? Object.keys(hass.states) : []
+    const lights = ids.filter((x) => x.startsWith('light.')).slice(0, 3).map((entity) => ({ entity }))
+    const other = ids.filter((x) => x.startsWith('switch.') || x.startsWith('lock.')).slice(0, 2).map((entity) => ({ entity }))
+    return { title: 'House', rows: [{ name: 'Lights', icon: 'mdi:lightbulb-group', rows: lights }, ...other] }
+  }
+  validate(c) { if (c.rows && !Array.isArray(c.rows)) throw new Error('rows must be a list') }
+  css() {
+    return `.k-card { padding: 0; overflow: hidden; }
+.nav { display: flex; align-items: center; gap: 6px; height: 48px; padding: 0 8px 0 14px; border-bottom: 1px solid var(--k-line); }
+.back { width: 32px; height: 32px; margin-left: -8px; border: 0; border-radius: 8px; background: none; color: var(--k-accent); display: none; place-items: center; cursor: pointer; }
+.deep .back { display: grid; }
+.ttl { flex: 1; min-width: 0; position: relative; height: 20px; overflow: hidden; font: 600 15px/20px inherit; color: var(--k-fg); }
+.ttl span { position: absolute; inset: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; transition: transform .35s cubic-bezier(.32,.72,0,1), opacity .25s; }
+.crumb { font: 12px/1 inherit; color: var(--k-fg-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 40%; }
+.view { position: relative; overflow: hidden; transition: height .35s cubic-bezier(.32,.72,0,1); }
+.pg { position: absolute; left: 0; right: 0; top: 0; padding: 6px; transition: transform .4s cubic-bezier(.32,.72,0,1), opacity .3s; background: var(--k-bg); }
+.pg.cards { padding: 10px; display: grid; gap: 8px; }
+.row { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 48px; padding: 6px 10px; border: 0; border-radius: 10px; background: none; color: var(--k-fg); font: 14px/1.2 inherit; text-align: left; cursor: pointer; }
+.row:hover, .row:focus-visible { background: var(--k-sunken); outline: none; }
+.row .ic { width: 30px; height: 30px; flex: none; border-radius: 8px; display: grid; place-items: center; background: var(--k-sunken); color: var(--k-fg-2); }
+.row.on .ic { background: color-mix(in srgb, var(--k-accent) 18%, transparent); color: var(--k-accent); }
+.row .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.row .st { font-size: 13px; color: var(--k-fg-3); white-space: nowrap; }
+.row .chev { color: var(--k-fg-3); display: flex; }
+.sw { position: relative; width: 40px; height: 24px; flex: none; border-radius: 12px; background: var(--k-line); transition: background .2s; }
+.sw::after { content: ''; position: absolute; top: 2px; left: 2px; width: 20px; height: 20px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgb(0 0 0/.25); transition: transform .25s cubic-bezier(.34,1.56,.64,1); }
+.on .sw { background: #10b981; } .on .sw::after { transform: translateX(16px); }
+.row + .row { box-shadow: 0 -1px 0 var(--k-line); }
+.empty { padding: 16px; color: var(--k-fg-3); font-size: 14px; }
+@media (prefers-reduced-motion: reduce) { .pg, .view, .ttl span { transition: none } }`
+  }
+  render() {
+    return `<div class="k-card"><div class="nav"><button class="back" type="button" aria-label="Back">${icon('mdi:chevron-left', 22)}</button><div class="ttl"></div><span class="crumb"></span></div><div class="view"></div></div>`
+  }
+  build() {
+    this.stack = [{ title: this.config.title, node: { rows: this.config.rows || [] } }]
+    this.$('.back').addEventListener('click', () => this.pop())
+    this.$('.view').addEventListener('keydown', (e) => { if (e.key === 'Escape' || (e.key === 'ArrowLeft' && e.altKey)) this.pop() })
+    this.nested = []
+    this.ro = new ResizeObserver(() => this.fit()); this.ro.observe(this.$('.view'))
+    this.mount(0, 0)
+  }
+  disconnected() { this.ro && this.ro.disconnect() }
+  page(node) {
+    const pg = document.createElement('div')
+    if (node.cards && !node.rows) {
+      pg.className = 'pg cards'
+      const nc = new NestedCards(this); this.nested.push(nc)
+      nc.build(node.cards, (els) => { pg.replaceChildren(...els); this.fit() }).then(() => { nc.hass = this.hass })
+      return pg
+    }
+    pg.className = 'pg'; pg.setAttribute('role', 'list')
+    const rows = node.rows || []
+    pg.innerHTML = rows.length ? rows.map((r, i) => `<button class="row" type="button" role="listitem" data-i="${i}"><span class="ic"></span><span class="nm"></span><span class="st"></span><span class="end"></span></button>`).join('') : '<div class="empty">Nothing here yet</div>'
+    pg._rows = rows
+    pg.addEventListener('click', (e) => { const b = e.target.closest('.row'); if (b) this.tap(rows[b.dataset.i]) })
+    this.paintRows(pg)
+    return pg
+  }
+  paintRows(pg) {
+    const h = this.hass
+    ;(pg._rows || []).forEach((r, i) => {
+      const b = pg.querySelector(`.row[data-i="${i}"]`); if (!b) return
+      const st = r.entity && h && h.states[r.entity], deep = !!(r.rows || r.cards), sw = !deep && st && SWITCHES.has(domainOf(r.entity))
+      b.classList.toggle('on', isActive(st))
+      b.querySelector('.ic').innerHTML = icon(r.icon || entityIcon(st, deep ? 'mdi:folder-outline' : 'mdi:circle-small'), 18)
+      b.querySelector('.nm').textContent = r.name || friendlyName(st, r.entity || '')
+      b.querySelector('.st').textContent = deep ? (r.rows ? `${r.rows.length}` : '') : sw || !st ? '' : formatState(h, st)
+      b.querySelector('.end').innerHTML = deep ? `<span class="chev">${icon('mdi:chevron-right', 18)}</span>` : sw ? '<span class="sw"></span>' : ''
+      if (sw) { b.setAttribute('role', 'switch'); b.setAttribute('aria-checked', String(isActive(st))) }
+    })
+  }
+  tap(r) {
+    haptic()
+    if (r.rows || r.cards) return this.push(r)
+    if (r.tap_action) return runAction(this, this.hass, r.tap_action, r.entity)
+    if (r.entity && SWITCHES.has(domainOf(r.entity))) return toggleEntity(this.hass, r.entity)
+    if (r.entity) this.moreInfo(r.entity)
+  }
+  push(r) { const title = r.name || friendlyName(r.entity && this.hass && this.hass.states[r.entity], 'Back'); this.stack.push({ title, node: r }); this.mount(this.stack.length - 1, 1) }
+  pop() { if (this.stack.length < 2) return; haptic(); this.stack.pop(); this.mount(this.stack.length - 1, -1) }
+  mount(level, dir) {
+    const view = this.$('.view'), old = view.querySelector('.pg:last-child'), top = this.stack[level]
+    const pg = this.page(top.node)
+    view.append(pg)
+    if (old && dir) {
+      pg.style.transform = `translateX(${dir * 100}%)`
+      requestAnimationFrame(() => requestAnimationFrame(() => { pg.style.transform = ''; old.style.transform = `translateX(${-dir * 30}%)`; old.style.opacity = '0' }))
+      setTimeout(() => old.remove(), 420)
+    } else if (old) old.remove()
+    this.$('.k-card').classList.toggle('deep', level > 0)
+    const ttl = this.$('.ttl'), span = document.createElement('span'); span.textContent = top.title || ''
+    const prev = ttl.firstElementChild
+    if (prev && dir) { span.style.transform = `translateX(${dir * 40}px)`; span.style.opacity = '0'; ttl.append(span); requestAnimationFrame(() => requestAnimationFrame(() => { span.style.transform = ''; span.style.opacity = '1'; prev.style.opacity = '0'; prev.style.transform = `translateX(${-dir * 40}px)` })); setTimeout(() => prev.remove(), 400) } else ttl.replaceChildren(span)
+    this.$('.crumb').textContent = level > 0 ? this.stack.slice(0, level).map((s) => s.title).join(' / ') : ''
+    setTimeout(() => { const f = pg.querySelector('.row'); if (f && dir) f.focus({ preventScroll: true }) }, 420)
+    this.fit()
+  }
+  fit() { const view = this.$('.view'), pg = view && view.querySelector('.pg:last-child'); if (pg) view.style.height = `${pg.offsetHeight}px` }
+  hassChanged() { for (const n of this.nested || []) n.hass = this.hass; for (const pg of this.$$('.pg')) this.paintRows(pg) }
+  update() {}
+  getGridOptions() { return { columns: 12, rows: 'auto', min_columns: 6 } }
+}
+
+register(StackPanel)
 }
 
 // ---- kokonut-lamp.js (React from a CDN; failure leaves the other cards working)

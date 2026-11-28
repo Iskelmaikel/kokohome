@@ -6,7 +6,7 @@
  * Kokonut UI is MIT licensed (https://github.com/kokonut-labs/kokonutui).
  */
 
-export const VERSION = '1.0.3'
+export const VERSION = '1.1.0'
 
 /* ------------------------------------------------------------------ easing */
 
@@ -670,6 +670,11 @@ export class KokoCard extends HTMLElement {
     return runAction(this, this._hass, a, this.config.entity)
   }
   moreInfo(entityId = this.config.entity) { if (entityId) fire(this, 'hass-more-info', { entityId }) }
+  /** A button's main action: its tap_action, or else toggle/run its entity. */
+  press() {
+    if (this.config.tap_action) return this.action('tap_action')
+    if (this.config.entity && this._hass) return toggleEntity(this._hass, this.config.entity)
+  }
 
   getCardSize() { return 2 }
 }
@@ -737,4 +742,202 @@ export function register(cls) {
       documentationURL: 'https://github.com/Iskelmaikel/kokohome',
     })
   }
+}
+
+/* ----------------------------------------------------------------- templates
+ * Text options can show live values: {state} and {name} are the card's own
+ * entity; {sensor.outside_temperature} is any entity's formatted state, and
+ * {sensor.x.name} its name.
+ */
+export function fillTemplate(hass, text, entityId) {
+  if (text == null) return ''
+  return String(text).replace(/\{([a-z_]+\.[a-z0-9_]+|state|name)(\.name)?\}/gi, (m, key, nameSuffix) => {
+    if (!hass) return ''
+    const id = key === 'state' || key === 'name' ? entityId : key
+    const st = id && hass.states[id]
+    if (!st) return key === 'state' || key === 'name' ? '' : m
+    return key === 'name' || nameSuffix ? friendlyName(st) : formatState(hass, st)
+  })
+}
+/** Entity ids a template refers to, so the card can watch them. */
+export function templateEntities(text) {
+  return [...String(text || '').matchAll(/\{([a-z_]+\.[a-z0-9_]+)(?:\.name)?\}/gi)].map((m) => m[1])
+}
+
+/* ------------------------------------------------------------- randomness */
+
+/** Seeded PRNG (mulberry32): the same seed draws the same pattern every load. */
+export function seeded(seed = 1) {
+  let a = seed >>> 0
+  return () => { a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296 }
+}
+/** Smooth 3D value noise in [-1, 1] (x, y in cells, z for time). */
+export function makeNoise(seed = 1) {
+  const r = seeded(seed), p = new Uint8Array(512), perm = [...Array(256).keys()]
+  for (let i = 255; i > 0; i--) { const j = Math.floor(r() * (i + 1)); [perm[i], perm[j]] = [perm[j], perm[i]] }
+  for (let i = 0; i < 512; i++) p[i] = perm[i & 255]
+  const g = new Float32Array(256).map(() => r() * 2 - 1)
+  const fade = (t) => t * t * t * (t * (t * 6 - 15) + 10)
+  const h = (x, y, z) => g[p[p[p[x & 255] + (y & 255)] + (z & 255)]]
+  return (x, y, z = 0) => {
+    const xi = Math.floor(x), yi = Math.floor(y), zi = Math.floor(z), xf = x - xi, yf = y - yi, zf = z - zi
+    const u = fade(xf), v = fade(yf), w = fade(zf)
+    const l = (a, b, t) => a + (b - a) * t
+    return l(
+      l(l(h(xi, yi, zi), h(xi + 1, yi, zi), u), l(h(xi, yi + 1, zi), h(xi + 1, yi + 1, zi), u), v),
+      l(l(h(xi, yi, zi + 1), h(xi + 1, yi, zi + 1), u), l(h(xi, yi + 1, zi + 1), h(xi + 1, yi + 1, zi + 1), u), v), w)
+  }
+}
+
+/* ---------------------------------------------------------------- backgrounds
+ * Base for the animated background cards: a canvas filling the card, with an
+ * optional heading, subtitle, entity state or nested card on top. Subclasses
+ * implement setup(w, h), frame(ctx, t, dt, pointer) and optionally press(x, y)
+ * and release(). The loop pauses off-screen and draws one still frame when
+ * reduced motion is on or speed is 0.
+ */
+export class BackgroundCard extends KokoCard {
+  static bgForm() {
+    return [
+      row(field('title', sel.text(), 'Heading', 'Supports {state} and {sensor.x}'), field('subtitle', sel.text())),
+      field('entity', sel.entity(), 'Entity', 'Its state is shown large; {state} in the heading uses it too'),
+      row(field('height', sel.number(120, 800, 10, 'px')), field('speed', sel.number(0, 3, 0.1), 'Speed', '0 holds it still')),
+      field('interactive', sel.choose([{ value: 'true', label: 'Reacts to touch' }, { value: 'false', label: 'Still backdrop' }]), 'Touch'),
+      field('card', sel.yaml(), 'Card on top', 'Optional card shown over the background, as in YAML'),
+    ]
+  }
+  static defaults() { return { height: 260, speed: 1, interactive: true } }
+  watched() { return [this.config.entity, ...templateEntities(this.config.title), ...templateEntities(this.config.subtitle)].filter(Boolean) }
+  get live() { return String(this.config.interactive) !== 'false' }
+  get speed() { return Math.max(0, Number(this.config.speed ?? 1)) }
+
+  css() {
+    return `
+.k-card { position: relative; overflow: hidden; padding: 0; isolation: isolate; }
+.bg { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: pan-y; }
+.over { position: relative; z-index: 1; min-height: var(--bg-h, 260px); display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 6px; padding: 24px; box-sizing: border-box; text-align: center; pointer-events: none; }
+.over h2 { margin: 0; font-size: clamp(20px, 7cqw, 40px); line-height: 1.1; font-weight: 650; letter-spacing: -.02em; color: var(--k-fg); text-wrap: balance; }
+.over p { margin: 0; font-size: 14px; color: var(--k-fg-2); }
+.over .state { font-size: clamp(28px, 11cqw, 64px); font-weight: 650; letter-spacing: -.03em; font-variant-numeric: tabular-nums; color: var(--k-fg); }
+.over .nested { pointer-events: auto; width: 100%; max-width: 520px; }
+.over:empty { pointer-events: none; }
+` + (this.bgCss ? this.bgCss() : '')
+  }
+  render() { return `<div class="k-card"><canvas class="bg" aria-hidden="true"></canvas><div class="over"></div></div>` }
+
+  build() {
+    this.cv = this.$('.bg'); this.ctx = this.cv.getContext('2d'); this.over = this.$('.over')
+    this.$('.k-card').style.setProperty('--bg-h', `${Number(this.config.height) || 260}px`)
+    this.ptr = { x: -1e4, y: -1e4, px: -1e4, py: -1e4, vx: 0, vy: 0, inside: false, down: false }
+    this.t = 0; this.w = 0; this.h = 0
+    const c = this.config
+    this.over.innerHTML = `${c.title ? '<h2 class="title"></h2>' : ''}${c.entity ? '<div class="state"></div>' : ''}${c.subtitle ? '<p class="sub"></p>' : ''}${c.card ? '<div class="nested"></div>' : ''}`
+    if (c.card) { this.nested = new NestedCards(this); this.nested.build([c.card], (els) => this.$('.nested').replaceChildren(...els)) }
+    this.ro = new ResizeObserver(() => this.resize()); this.ro.observe(this.$('.k-card'))
+    this.io = new IntersectionObserver(([e]) => { this.visible = e.isIntersecting; this.kick() }); this.io.observe(this)
+    const cv = this.cv, pos = (e) => { const r = cv.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top] }
+    cv.addEventListener('pointermove', (e) => { const [x, y] = pos(e); const p = this.ptr; p.vx = x - p.x; p.vy = y - p.y; p.x = x; p.y = y; p.inside = true; this.kick() })
+    cv.addEventListener('pointerleave', () => { this.ptr.inside = false; this.ptr.down = false; this.release && this.release() })
+    cv.addEventListener('pointerdown', (e) => { if (!this.live) return; const [x, y] = pos(e); Object.assign(this.ptr, { x, y, down: true, inside: true, vx: 0, vy: 0 }); this.press && this.press(x, y); this.kick() })
+    cv.addEventListener('pointerup', () => { this.ptr.down = false; this.release && this.release() })
+    this.resize()
+  }
+  hassChanged() { if (this.nested) this.nested.hass = this.hass }
+  update() {
+    const c = this.config, h = this.hass
+    const t = this.$('.title'); if (t) t.textContent = fillTemplate(h, c.title, c.entity)
+    const s = this.$('.sub'); if (s) s.textContent = fillTemplate(h, c.subtitle, c.entity)
+    const st = this.$('.state'); if (st) st.textContent = formatState(h, this.stateObj)
+    this.onState && this.onState()
+  }
+  resize() {
+    const r = this.cv.getBoundingClientRect(), dpr = Math.min(2, window.devicePixelRatio || 1)
+    if (!r.width || !r.height) return
+    this.w = r.width; this.h = r.height; this.dpr = dpr
+    this.cv.width = Math.round(r.width * dpr); this.cv.height = Math.round(r.height * dpr)
+    this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+    this.setup && this.setup(this.w, this.h)
+    this.drawOnce()
+  }
+  get dark() { return this.hasAttribute('dark') }
+  /** Ink colour that reads on the card background, with alpha. */
+  ink(a = 1) { return this.dark ? `rgba(244,244,245,${a})` : `rgba(24,24,27,${a})` }
+  drawOnce() { if (this.w) { this.ctx.clearRect(0, 0, this.w, this.h); this.frame(this.ctx, this.t, 0, this.ptr) } }
+  kick() {
+    if (this.raf || !this.visible || !this.isConnected) return
+    if (reducedMotion() || this.speed === 0) { this.drawOnce(); return }
+    let last = performance.now()
+    const loop = (now) => {
+      const dt = Math.min(0.05, (now - last) / 1000) * this.speed; last = now; this.t += dt
+      if (this.w) { if (!this.keep) this.ctx.clearRect(0, 0, this.w, this.h); this.frame(this.ctx, this.t, dt, this.ptr) }
+      this.ptr.vx *= 0.8; this.ptr.vy *= 0.8
+      this.raf = this.visible && this.isConnected ? requestAnimationFrame(loop) : 0
+    }
+    this.raf = requestAnimationFrame(loop)
+  }
+  connected() { this.kick() }
+  disconnected() { cancelAnimationFrame(this.raf); this.raf = 0; this.ro && this.ro.disconnect(); this.io && this.io.disconnect() }
+  getCardSize() { return Math.ceil((Number(this.config.height) || 260) / 50) }
+  getGridOptions() { return { columns: 12, rows: 'auto', min_columns: 4 } }
+}
+
+
+/* ---------------------------------------------------------------------- texts
+ * Base for the text cards. `text` supports templates ({state}, {sensor.x});
+ * without it the entity's state is shown. Subclasses implement body() for the
+ * initial markup and show(text, first) to animate to a new value.
+ */
+export class TextCard extends KokoCard {
+  static textForm(extra = []) {
+    return [
+      field('text', sel.text(), 'Text', 'Supports {state} and {sensor.x}; empty shows the entity state'),
+      field('entity', sel.entity(), 'Entity'),
+      ...extra,
+      row(field('size', sel.number(12, 160, 1, 'px'), 'Size'), field('align', sel.choose(['center', 'left', 'right']), 'Align')),
+      field('color', sel.text(), 'Colour', 'Any CSS colour; empty follows the theme'),
+    ]
+  }
+  static defaults() { return { size: 40, align: 'center' } }
+  watched() { return [this.config.entity, ...templateEntities(this.config.text)].filter(Boolean) }
+  value() {
+    const c = this.config
+    if (c.text != null && c.text !== '') return fillTemplate(this.hass, c.text, c.entity)
+    return c.entity ? formatState(this.hass, this.stateObj) : (this.constructor.sample || 'Kokohome')
+  }
+  css() {
+    return `
+.k-card { padding: 20px; container-type: inline-size; }
+.tx { font-size: min(var(--tx-size, 40px), 14cqw); line-height: 1.1; font-weight: 650; letter-spacing: -.02em; color: var(--tx-color, var(--k-fg)); text-align: var(--tx-align, center); overflow-wrap: anywhere; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+` + (this.textCss ? this.textCss() : '')
+  }
+  render() { return `<div class="k-card"><div class="tx" aria-hidden="true">${this.body ? this.body() : ''}</div><span class="sr" aria-live="polite"></span></div>` }
+  build() {
+    const c = this.config, box = this.$('.k-card')
+    box.style.setProperty('--tx-size', `${Number(c.size) || 40}px`)
+    box.style.setProperty('--tx-align', c.align || 'center')
+    if (c.color) box.style.setProperty('--tx-color', c.color)
+    this.tx = this.$('.tx'); this.shown = null
+    this.setup && this.setup()
+    if (!this.hass) this.update()
+  }
+  update() {
+    const v = this.value()
+    if (v === this.shown) return
+    const first = this.shown === null
+    this.shown = v
+    this.$('.sr').textContent = v
+    this.show(v, first)
+  }
+  getGridOptions() { return { columns: 12, rows: 'auto', min_columns: 3 } }
+}
+
+/** Form fields every action button shares. */
+export function buttonForm(extra = []) {
+  return [
+    field('entity', sel.entity(), 'Entity', 'Pressing toggles or runs it, unless a tap action is set'),
+    row(field('name', sel.text(), 'Label'), field('icon', sel.icon())),
+    ...extra,
+    field('tap_action', sel.action(), 'Tap action'),
+  ]
 }

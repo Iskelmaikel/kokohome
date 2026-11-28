@@ -1,0 +1,52 @@
+// Cases for the components added in 1.1 (backgrounds, texts, buttons, cards, navigation).
+export const CASES = [
+  { id: 'bg-dots', wide: true, config: { type: 'custom:kokonut-dot-field', title: 'Good evening', subtitle: '{sensor.living_room_temperature} inside' } },
+  { id: 'bg-paths', wide: true, config: { type: 'custom:kokonut-background-paths', title: 'Kokohome' } },
+  { id: 'bg-shapes', wide: true, config: { type: 'custom:kokonut-shape-hero', title: 'Welcome home', height: 280 } },
+  { id: 'bg-wind', wide: true, config: { type: 'custom:kokonut-wind', entity: 'sensor.living_room_temperature', subtitle: 'Living room' } },
+  { id: 'bg-topo', wide: true, config: { type: 'custom:kokonut-topo-background', title: 'Contours' } },
+  { id: 'bg-drape', wide: true, config: { type: 'custom:kokonut-drape-background', title: 'Good night' } },
+  { id: 'bg-halftone', wide: true, config: { type: 'custom:kokonut-halftone-background', title: 'Halftone' } },
+  { id: 'bg-ink', wide: true, config: { type: 'custom:kokonut-ink-background', text: 'Write freely.' } },
+  { id: 'bg-caustics', wide: true, config: { type: 'custom:kokonut-caustics-background', title: 'Swim before work.' } },
+  { id: 'bg-rain', wide: true, config: { type: 'custom:kokonut-rain-glass-background', title: 'Rainy day' } },
+]
+CASES.push(
+  { id: 'tx-typing', config: { type: 'custom:kokonut-typing-text', texts: ['Welcome home', 'It is {sensor.outside_temperature} outside'], typos: true } },
+  { id: 'tx-dynamic', config: { type: 'custom:kokonut-dynamic-text', mode: 'cycle', words: ['Home', 'Away', 'Night'], interval: 900 } },
+  { id: 'tx-decode', config: { type: 'custom:kokonut-dynamic-text', mode: 'decode', entity: 'sensor.living_room_temperature' } },
+  { id: 'tx-glitch', config: { type: 'custom:kokonut-glitch-text', text: 'Signal Text', trigger: 'hover' } },
+  { id: 'tx-extruded', config: { type: 'custom:kokonut-extruded-text', text: 'Extruded', accent: '#f97316' } },
+  { id: 'tx-plucked', config: { type: 'custom:kokonut-plucked-text', text: 'Pluck me' } },
+  { id: 'tx-cradle', config: { type: 'custom:kokonut-cradle-text', text: 'Cradle' } },
+  { id: 'tx-spoiler', config: { type: 'custom:kokonut-spoiler-text', text: 'The code is 4821' } },
+  { id: 'tx-marker', config: { type: 'custom:kokonut-marker-text', text: 'Bins go out ==tonight==, the ((green)) one is __full__ and [[{sensor.outside_temperature}]] ~~sunny~~.' } },
+  { id: 'tx-shadow', config: { type: 'custom:kokonut-shadow-text', text: 'Sundial' } },
+)
+CASES.push(
+  { id: 'bt-v0', config: { type: 'custom:kokonut-v0-button', name: 'Open router', url: 'http://192.168.1.1' } },
+  { id: 'bt-gradient', config: { type: 'custom:kokonut-gradient-button', entity: 'light.standing_light_1', icon: 'mdi:sofa', variant: 'purple' } },
+  { id: 'bt-magnet', config: { type: 'custom:kokonut-magnet-button', name: 'Movie night', icon: 'mdi:movie-open' } },
+  { id: 'bt-command', config: { type: 'custom:kokonut-command-button', name: 'All off', shortcut: 'mod+shift+l', tap_action: { action: 'none' } } },
+  { id: 'bt-slide', config: { type: 'custom:kokonut-slide-text-button', name: 'Cameras', hover_text: 'It is {sensor.outside_temperature}', navigation_path: '/lovelace/cameras' } },
+  { id: 'bt-tear', config: { type: 'custom:kokonut-tear-button', name: 'Open the gate', icon: 'mdi:gate', tap_action: { action: 'none' } } },
+  { id: 'bt-morph', config: { type: 'custom:kokonut-morph-popover', name: 'Leave a note' } },
+  { id: 'bt-undo', config: { type: 'custom:kokonut-undo-button', name: 'All lights off', duration: 3, tap_action: { action: 'none' } } },
+  { id: 'bt-save', config: { type: 'custom:kokonut-save-button', item: 'Oat milk', name: 'Add oat milk' } },
+  { id: 'bt-cart', config: { type: 'custom:kokonut-cart-button', title: 'Coffee corner' } },
+)
+CASES.push(
+  { id: 'cd-throw', config: { type: 'custom:kokonut-throw-deck', height: 240, items: [{ entity: 'sensor.living_room_temperature', title: 'Living room', icon: 'mdi:thermometer' }, { camera: 'camera.front_door', title: 'Front door' }, { title: 'Garden', subtitle: 'Mowed Sunday', icon: 'mdi:flower' }] } },
+  { id: 'cd-grid', config: { type: 'custom:kokonut-widget-grid', title: 'Living room', widgets: [{ entity: 'light.standing_light_1', size: '2x1' }, { entity: 'sensor.living_room_temperature', size: '2x2' }, { entity: 'switch.ikea_plug' }, { entity: 'sensor.outside_temperature', size: '2x1' }] } },
+  { id: 'cd-transfer', config: { type: 'custom:kokonut-currency-transfer' } },
+  { id: 'cd-flip', config: { type: 'custom:kokonut-page-flip', pages: [{ title: 'Lights', cards: [{ type: 'custom:kokonut-gradient-button', entity: 'light.standing_light_1' }] }, { title: 'Climate', cards: [{ type: 'custom:kokonut-v0-button', name: 'Page two' }] }] } },
+  { id: 'cd-receipt', config: { type: 'custom:kokonut-receipt-printer', title: 'Energy today', lines: [{ name: 'Temp proxy', entity: 'sensor.living_room_temperature', price: 0.27 }, { name: 'Fixed costs', amount: 0.92 }] } },
+  { id: 'cd-pass', config: { type: 'custom:kokonut-boarding-pass', passenger: 'Maikel' } },
+  { id: 'nv-split', config: { type: 'custom:kokonut-split-nav', items: [{ name: 'Home', icon: 'mdi:home', path: '/lovelace/0' }, { name: 'Cameras', icon: 'mdi:cctv', path: '/lovelace/cameras' }, { name: 'Energy', icon: 'mdi:lightning-bolt', path: '/energy' }] } },
+  { id: 'nv-account', config: { type: 'custom:kokonut-account-menu', items: [{ name: 'Profile', icon: 'mdi:account' }, { name: 'Leave home', icon: 'mdi:exit-run', confirm: true }] } },
+  { id: 'nv-palette', config: { type: 'custom:kokonut-command-palette', views: [{ name: 'Cameras', path: '/lovelace/cameras' }] } },
+  { id: 'nv-drawer', config: { type: 'custom:kokonut-smooth-drawer', name: 'More controls', title: 'Living room', cards: [{ type: 'custom:kokonut-v0-button', name: 'Inside the drawer' }] } },
+  { id: 'nv-marking', config: { type: 'custom:kokonut-marking-menu', entity: 'light.standing_light_1', items: [{ name: 'Bright', icon: 'mdi:brightness-7' }, { name: 'Off', icon: 'mdi:power' }, { name: 'Dim', icon: 'mdi:brightness-4' }, { name: 'Details', icon: 'mdi:dots-horizontal', tap_action: { action: 'more-info' } }] } },
+  { id: 'nv-index', config: { type: 'custom:kokonut-scroll-index', height: 260, sections: ['Living room', 'Kitchen', 'Bedroom'].map((t) => ({ title: t, cards: [{ type: 'custom:kokonut-gradient-button', name: t }, { type: 'custom:kokonut-v0-button', name: t }] })) } },
+  { id: 'nv-stack', config: { type: 'custom:kokonut-stack-panel', title: 'House', rows: [{ name: 'Lights', icon: 'mdi:lightbulb-group', rows: [{ entity: 'light.standing_light_1' }, { entity: 'light.office_maikel_desk' }, { entity: 'switch.ikea_plug' }] }, { name: 'Climate', icon: 'mdi:thermostat', cards: [{ type: 'custom:kokonut-v0-button', name: 'Nested' }] }, { entity: 'sensor.outside_temperature' }] } },
+)

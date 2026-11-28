@@ -5,7 +5,7 @@
 [Kokonut UI](https://kokonutui.com) components, ported to **Home Assistant Lovelace cards**: the same physics, springs and details as the originals, wired to your entities.
 
 - **Dependency-free**: plain web components plus a small built-in motion engine. Nothing is fetched at runtime, so cards keep working offline and load fast.
-- **One resource** loads all 22 cards.
+- **One resource** loads all 65 cards, and every card has a visual editor.
 - **Light and dark**: they follow your Home Assistant theme.
 - **Responsive**: each card adapts to its own width, including two-up on a phone.
 - **Accessible**: keyboard support, screen-reader labels and reduced-motion fallbacks, as in the originals.
@@ -132,6 +132,79 @@ Every card accepts `card: false` to drop its frame, and `theme: light | dark` to
 | `kokonut-momentum-rail` | A cover-flow carousel of any cards, with mouse flick physics. | `cards: [...]` · `card_width: 240` |
 | `kokonut-status-island` | A Dynamic-Island pill of what's happening: running scripts, media progress, open doors. | `items: [entity, { entity, label, done_label, above }]` |
 | `kokonut-tool-dock` | A Figma-style dock for modes or scripts with a sliding plate. It can be thrown to any edge of a `canvas` card. | `entity: input_select.mode` or `tools: [...]` · `canvas: {card}` |
+
+### Backgrounds
+
+Hero cards with an animated, interactive canvas behind a title. All take `title`, `subtitle` (with `{sensor.x}` placeholders), `entity`, `height`, `speed`, `interactive` and an optional nested `card` on top.
+
+| Card | What it does | Extra options |
+|---|---|---|
+| `kokonut-dot-field` | A dot grid that parts around the pointer and sends out shockwave rings on a tap. | `spacing` · `color` |
+| `kokonut-background-paths` | Flowing ribbons that bend away from the pointer. | `count` · `spread` · `angle` |
+| `kokonut-shape-hero` | A pile of shapes with physics; grab and throw them. | `shapes` · `colors` |
+| `kokonut-wind` | Wind streaks with trails; the pointer leaves a swirl, a tap a gust. | `density` · `color` |
+| `kokonut-topo-background` | Topographic contour lines; the pointer raises a hill. | `interval` · `labels` |
+| `kokonut-drape-background` | A curtain of springy pleats that ripple in the wind and under the pointer. | `wind` · `pleat` |
+| `kokonut-halftone-background` | A halftone screen of a camera, image or lit sphere, with a loupe. | `camera` · `image` · `cell` · `angle` |
+| `kokonut-ink-background` | Text made of ink particles that bleed when stirred. | `text` · `accent` |
+| `kokonut-caustics-background` | Pool-floor light caustics; taps make rings. | `water` |
+| `kokonut-rain-glass-background` | Rain on a window over a camera or image, with lens drops. | `camera` · `image` · `rain` |
+
+### Text
+
+Text effects for a value, a template (`{state}`, `{sensor.x}`) or a fixed line. All take `text`, `entity`, `size`, `align` and `color`.
+
+| Card | What it does | Extra options |
+|---|---|---|
+| `kokonut-typing-text` | Types and deletes lines, with optional typos. | `texts` · `typos` · `typing_speed` |
+| `kokonut-dynamic-text` | Morphs, decodes or cycles between words or states. | `mode: morph/decode/cycle` · `words` |
+| `kokonut-glitch-text` | RGB-split glitch on idle, hover or change. | `trigger` · `intensity` |
+| `kokonut-extruded-text` | 3D letters lit by the pointer that press in like keycaps. | `depth` · `accent` · `tap_action` |
+| `kokonut-plucked-text` | Letters on a string you can pluck. | `tension` |
+| `kokonut-cradle-text` | Letters on a Newton's cradle. | |
+| `kokonut-spoiler-text` | Hidden under moving specks until tapped. | `hide_after` |
+| `kokonut-marker-text` | Hand-drawn highlights, underlines, circles, boxes and strikes: `==hl== __ul__ ((ci)) [[bx]] ~~st~~`. | `marker` · `pen` |
+| `kokonut-shadow-text` | A sundial: the shadow follows the sun (or the clock). | `sun` |
+
+### Buttons
+
+All take `entity` (pressing toggles or runs it), `name`, `icon` and `tap_action`.
+
+| Card | What it does | Extra options |
+|---|---|---|
+| `kokonut-v0-button` | A crisp black pill with an outbound arrow. | `url` |
+| `kokonut-gradient-button` | A gradient border with a glow that brightens when on. | `variant: emerald/purple/orange` |
+| `kokonut-magnet-button` | Iron filings line up around the button and tilt towards the pointer. | `density` · `radius` |
+| `kokonut-command-button` | Shows its keyboard shortcut as keycaps; the real keys press it. | `shortcut: mod+k` · `global` |
+| `kokonut-slide-text-button` | The label slides to reveal a second line. | `hover_text` · `navigation_path` |
+| `kokonut-tear-button` | Tear the ticket stub off along the perforation to confirm. | `stub` · `holes` |
+| `kokonut-morph-popover` | Morphs into a panel to write a note to an `input_text` or send a notification. | `entity` · `notify` |
+| `kokonut-undo-button` | A countdown ring gives you time to undo before the action runs. | `duration` |
+| `kokonut-save-button` | Adds an item to a to-do list and shows when it is on it. | `entity: todo.x` · `item` |
+| `kokonut-cart-button` | Add to cart, quantity steppers on `counter`/`input_number` helpers, subtotal and checkout. | `items` · `checkout_action` |
+
+### Cards
+
+| Card | What it does | Minimal config |
+|---|---|---|
+| `kokonut-throw-deck` | Photo, camera or entity cards you flick away; tap for details. | `items: [{ camera / image / entity, title }]` |
+| `kokonut-widget-grid` | A bento grid of entity widgets you can rearrange and resize (kept per device). | `widgets: [{ entity, size: 2x1 }]` |
+| `kokonut-currency-transfer` | Two amounts and a step rail driven by a status entity. | `from_entity` · `to_entity` · `status_entity` · `steps` |
+| `kokonut-page-flip` | Pages of cards that curl over in 3D. | `pages: [{ title, cards }]` |
+| `kokonut-receipt-printer` | A receipt that prints line by line (entity × price); pull to tear. | `lines: [{ name, entity, price }]` |
+| `kokonut-boarding-pass` | The next calendar event, or a trip, as a boarding pass; changes roll in. | `calendar: calendar.x` or `from` / `to` / `time` / `gate` |
+
+### Navigation
+
+| Card | What it does | Minimal config |
+|---|---|---|
+| `kokonut-split-nav` | A segmented view switcher with a sliding pill; drag to scrub. | `items: [{ name, icon, path }]` |
+| `kokonut-account-menu` | Your avatar with a menu; risky items need a press-and-hold. | `person:` · `items: [{ name, confirm, tap_action }]` |
+| `kokonut-command-palette` | A ⌘K palette to find and control any entity or view. | `domains` · `views` |
+| `kokonut-smooth-drawer` | A button that pulls up a draggable bottom sheet of cards. | `cards: [...]` |
+| `kokonut-marking-menu` | Press and hold for a radial menu of up to eight actions; flick to pick. | `items: [{ name, icon, tap_action }]` |
+| `kokonut-scroll-index` | Sections of cards with a tick-rail index. | `sections: [{ title, cards }]` |
+| `kokonut-stack-panel` | A settings-style list that drills down into pages of rows or cards. | `rows: [{ name, rows / cards / entity }]` |
 
 Each card's file under [`cards/`](cards/) starts with its full set of options.
 

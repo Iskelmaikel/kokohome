@@ -7138,7 +7138,7 @@ register(ToolDock)
 const { default: React } = await import('https://esm.sh/react@18.3.1')
 const { createRoot } = await import('https://esm.sh/react-dom@18.3.1/client?deps=react@18.3.1')
 const { default: htm } = await import('https://esm.sh/htm@3.1.1')
-const VERSION = '0.4.0'
+const VERSION = '0.4.1'
 const { useRef, useEffect, useState } = React
 const html = htm.bind(React.createElement)
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v)
@@ -7335,9 +7335,17 @@ function Lamp({ hass, config }) {
       if (grab >= 0 && armed && bead.y - restBeadY > THRESHOLD) fire()
       draw(); let moving = grab >= 0
       if (!moving) for (let i = 1; i < N; i++) { if (Math.abs(pts[i].x - pts[i].px) + Math.abs(pts[i].y - pts[i].py) > 0.25) { moving = true; break } }
+      // A swinging cord nearly stops at the end of each swing, so slow alone
+      // doesn't mean done: keep going until it hangs straight, then snap it plumb.
+      if (!moving) {
+        let off = 0; for (let i = 1; i < N; i++) off = Math.max(off, Math.abs(pts[i].x - anchorX))
+        if (off > 0.5) moving = true
+        else { for (let i = 1; i < N; i++) { pts[i].x = anchorX; pts[i].px = anchorX; pts[i].py = pts[i].y } draw() }
+      }
       raf = moving ? requestAnimationFrame(step) : 0 }
     const ensure = () => { if (!raf) raf = requestAnimationFrame(step) }
-    const settle = () => { for (let k = 0; k < 60; k++) solve(); draw() }
+    // Reduced motion: no swing, the cord just hangs straight again.
+    const settle = () => { for (let i = 0; i < N; i++) { const y = ANCHOR_Y + i * SEG; Object.assign(pts[i], { x: anchorX, y, px: anchorX, py: y }) } draw() }
     const lp = (e) => { const r = svg.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top } }
     // Anywhere in the (enlarged) cord strip grabs the bead. The offset keeps the
     // bead where it is until the finger moves, so nothing jumps.

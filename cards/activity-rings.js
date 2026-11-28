@@ -16,7 +16,7 @@
  *     - entity: sensor.steps
  *       target: 10000
  */
-import { KokoCard, register, MotionValue, friendlyName, escapeHtml, ease, reducedMotion, isUnavailable } from './core.js'
+import { KokoCard, register, MotionValue, friendlyName, escapeHtml, ease, reducedMotion, isUnavailable, sel, field } from './core.js'
 
 const STROKE = 16, STAGGER = 0.18, DRAW_S = 1.2, OVER_S = 0.6, MAX_LAPS = 3
 const PRESETS = [['#FF2D55', '#FF6B8B'], ['#A3F900', '#C5FF4D'], ['#04C7DD', '#4DDFED']]
@@ -28,6 +28,12 @@ class ActivityRings extends KokoCard {
   static tag = 'kokonut-activity-rings'
   static cardName = 'Kokonut Activity Rings'
   static description = 'Apple-Watch-style goal rings for energy, steps, water or any sensor vs a target.'
+  static form() {
+    return [
+      field('title', sel.text()),
+      field('rings', sel.list({ entity: ['Entity', sel.entity(), true], target: ['Goal (number or entity)', sel.text()], label: ['Label', sel.text()], unit: ['Unit', sel.text()], color: ['Colour', sel.text()] }), 'Rings', 'Outermost first'),
+    ]
+  }
   static defaults() { return { title: 'Activity' } }
   static getStubConfig(hass) {
     const e = Object.keys(hass.states).filter((x) => x.startsWith('sensor.') && !Number.isNaN(Number(hass.states[x].state))).slice(0, 3)

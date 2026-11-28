@@ -16,7 +16,7 @@
  *   canvas: { type: picture-entity, entity: camera.doggy_cam, show_state: false }
  *   edge: bottom                              # top | right | bottom | left
  */
-import { KokoCard, register, MotionValue, clamp, icon, escapeHtml, friendlyName, domainOf, NestedCards, toggleEntity, fire, haptic, reducedMotion } from './core.js'
+import { KokoCard, register, MotionValue, clamp, icon, escapeHtml, friendlyName, domainOf, NestedCards, toggleEntity, fire, haptic, reducedMotion, sel, field } from './core.js'
 
 const EDGE_GAP = 12, TIP_DELAY = 400, TIP_WARM = 300, TIP_OFFSET = 8, LONG_PRESS = 350
 const DECELERATION = 0.998, PROJECTION = DECELERATION / (1 - DECELERATION), VELOCITY_WINDOW = 100
@@ -28,6 +28,14 @@ class ToolDock extends KokoCard {
   static tag = 'kokonut-tool-dock'
   static cardName = 'Kokonut Tool Dock'
   static description = 'A Figma-style dock for house modes or scenes, with a sliding plate; throwable over a canvas card.'
+  static form() {
+    return [
+      field('entity', sel.entity(['input_select', 'select']), 'Mode selector', 'One tool per option'),
+      field('tools', sel.list({ entity: ['Entity', sel.entity(), true], label: ['Label', sel.text()], icon: ['Icon', sel.icon()] }), 'Or tools', 'Scenes or scripts'),
+      field('edge', sel.choose(['top', 'right', 'bottom', 'left']), 'Dock edge'),
+      field('canvas', sel.yaml(), 'Canvas card', 'Optional card the dock floats over, as in YAML'),
+    ]
+  }
   static defaults() { return { edge: 'bottom', icons: {} } }
   static getStubConfig(hass) {
     const sel = Object.keys(hass.states).find((x) => x.startsWith('input_select.'))

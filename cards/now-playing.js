@@ -11,7 +11,7 @@
  *   name: Living room TV
  *   accent: '#f97316'
  */
-import { KokoCard, register, clamp, friendlyName, domainOf, escapeHtml, haptic, isUnavailable } from './core.js'
+import { KokoCard, register, clamp, friendlyName, domainOf, escapeHtml, haptic, isUnavailable, sel, field } from './core.js'
 
 const CRUISE = 200, CRUISE_MS = 1800, MAX_OMEGA = 2160
 const COAST_TAU = 0.45, SPIN_UP_TAU = 0.22, SPIN_DOWN_TAU = 0.2, SETTLE_EPSILON = 2
@@ -44,6 +44,13 @@ class NowPlaying extends KokoCard {
   static tag = 'kokonut-now-playing'
   static cardName = 'Kokonut Now Playing'
   static description = 'A spinning, scrubbable record for any media player.'
+  static form() {
+    return [
+      field('entity', sel.entity('media_player'), 'Media player', null, { required: true }),
+      field('name', sel.text()),
+      field('accent', sel.text(), 'Accent colour'),
+    ]
+  }
   static defaults() { return { accent: '#f97316' } }
   static getStubConfig(hass) { const e = Object.keys(hass.states).find((x) => x.startsWith('media_player.')); return { entity: e || 'media_player.example' } }
   validate(c) { if (!c.entity || domainOf(c.entity) !== 'media_player') throw new Error('kokonut-now-playing: "entity" must be a media_player') }

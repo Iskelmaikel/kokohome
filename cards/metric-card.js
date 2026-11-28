@@ -20,7 +20,7 @@
  *   events:                         # notes pinned on the chart
  *     - { date: 2026-10-20, label: New AC }
  */
-import { KokoCard, register, clamp, friendlyName, fetchStatistics, formatNumber, escapeHtml, reducedMotion, rollDigits, ROLL_CSS, localDay, dayKey } from './core.js'
+import { KokoCard, register, clamp, friendlyName, fetchStatistics, formatNumber, escapeHtml, reducedMotion, rollDigits, ROLL_CSS, localDay, dayKey, sel, field, row } from './core.js'
 
 const W = 400, H = 120, PAD_Y = 10, SAMPLES = 90, MORPH_MS = 420, SNAP_PX = 6
 const SWATCH_L = ['#18181b', '#a1a1aa', '#e4e4e7', '#d4d4d8'], SWATCH_D = ['#f4f4f5', '#71717a', '#3f3f46', '#52525b']
@@ -56,10 +56,19 @@ class MetricCard extends KokoCard {
   static tag = 'kokonut-metric-card'
   static cardName = 'Kokonut Metric Card'
   static description = 'Statistics card: period total vs previous period, scrubbable chart and breakdown.'
+  static form() {
+    return [
+      field('name', sel.text()),
+      field('segments', sel.list({ entity: ['Entity', sel.entity('sensor'), true], name: ['Name', sel.text()] }), 'Sensors', 'With long-term statistics, e.g. energy'),
+      row(field('default_period', sel.choose([{ value: '7', label: '7 days' }, { value: '30', label: '30 days' }, { value: '90', label: '90 days' }]), 'Show first'), field('aggregate', sel.choose(['auto', 'sum', 'mean']), 'Combine days by')),
+      row(field('price', sel.number(0, null, 0.0001), 'Price per unit'), field('currency', sel.text())),
+      field('higher_is_better', sel.bool(), 'Higher is better', 'Colours an increase green instead of red'),
+    ]
+  }
   static defaults() { return { periods: [7, 30, 90], default_period: 30, aggregate: 'auto', higher_is_better: false, events: [] } }
   static getStubConfig(hass) {
     const e = Object.keys(hass.states).filter((x) => hass.states[x].attributes.state_class === 'total_increasing').slice(0, 3)
-    return { name: 'Energy', segments: e.length ? e : ['sensor.example_energy'] }
+    return { name: 'Energy', segments: (e.length ? e : ['sensor.example_energy']).map((entity) => ({ entity })) }
   }
   validate(c) {
     if (!c.segments && !c.entity) throw new Error('kokonut-metric-card: set "entity" or "segments"')
@@ -150,7 +159,7 @@ class MetricCard extends KokoCard {
   }
 
   build() {
-    this.period = this.config.default_period
+    this.period = Number(this.config.default_period) || 30
     this.focus = null; this.cursor = null; this.range = null; this.drag = null
     this.points = null
     this.shown = null

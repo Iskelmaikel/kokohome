@@ -602,11 +602,14 @@ export class KokoCard extends HTMLElement {
   static defaults() { return {} }
   static getStubConfig() { return {} }
 
+  // Visual editor: Home Assistant draws it from this, using the card's form().
+  static getConfigForm() { return configForm(this.form ? this.form() : []) }
+
   setConfig(config) {
     if (!config) throw new Error('Invalid configuration')
     this.validate(config)
     this.config = { ...this.constructor.defaults(), ...config }
-    this.toggleAttribute('plain', this.config.card === false)
+    this.toggleAttribute('plain', this.config.card === false || this.config.frameless === true)
     if (this._built) { this._teardown(); this._built = false }
     if (this.isConnected) this._build()
   }
@@ -669,6 +672,57 @@ export class KokoCard extends HTMLElement {
   moreInfo(entityId = this.config.entity) { if (entityId) fire(this, 'hass-more-info', { entityId }) }
 
   getCardSize() { return 2 }
+}
+
+/* ---------------------------------------------------------------- visual editor
+ * Cards describe their options as ha-form schema items in a static form();
+ * Home Assistant renders the editor (entity pickers, dropdowns, switches…).
+ * Items may carry `label` and `helper`. Options not in the form are kept.
+ */
+const humanize = (n) => (n ? n.charAt(0).toUpperCase() + n.slice(1).replace(/_/g, ' ') : '')
+export const sel = {
+  entity: (domain) => ({ entity: domain ? { domain } : {} }),
+  entities: (domain) => ({ entity: { multiple: true, ...(domain ? { domain } : {}) } }),
+  text: () => ({ text: {} }),
+  number: (min, max, step = 1, unit) => ({ number: { mode: 'box', ...(min != null ? { min } : {}), ...(max != null ? { max } : {}), step, ...(unit ? { unit_of_measurement: unit } : {}) } }),
+  bool: () => ({ boolean: {} }),
+  icon: () => ({ icon: {} }),
+  action: () => ({ ui_action: {} }),
+  yaml: () => ({ object: {} }),
+  choose: (options, custom = false) => ({ select: { mode: 'dropdown', custom_value: custom, options: options.map((o) => (typeof o === 'string' ? { value: o, label: humanize(o) } : o)) } }),
+  // A list of entries, each with its own fields: { field: [label, selector, required] }.
+  list: (fields, labelField = 'entity') => ({ object: { multiple: true, label_field: labelField, fields: Object.fromEntries(Object.entries(fields).map(([k, [label, selector, required]]) => [k, { label, selector, ...(required ? { required: true } : {}) }])) } }),
+}
+export const field = (name, selector, label, helper, extra) => ({ name, selector, ...(label ? { label } : {}), ...(helper ? { helper } : {}), ...extra })
+export const row = (...schema) => ({ type: 'grid', name: '', schema })
+
+const APPEARANCE = {
+  type: 'expandable', name: 'appearance', flatten: true, title: 'Appearance', icon: 'mdi:palette-outline',
+  schema: [
+    field('frameless', sel.bool(), 'No card frame', 'Drops the background and border, e.g. inside another card'),
+    field('theme', sel.choose([{ value: 'light', label: 'Light' }, { value: 'dark', label: 'Dark' }]), 'Theme', 'Empty follows Home Assistant'),
+  ],
+}
+
+export function configForm(own) {
+  return {
+    schema: [...own, APPEARANCE],
+    computeLabel: (s) => s.label ?? humanize(s.name),
+    computeHelper: (s) => s.helper,
+    // Lists the form edits must hold { entity: … } entries; plain ids stay in YAML.
+    assertConfig: (config) => {
+      const walk = (items) => {
+        for (const s of items) {
+          if (s.schema) walk(s.schema)
+          const list = config[s.name]
+          if (s.selector && s.selector.object && s.selector.object.multiple && Array.isArray(list) && list.some((x) => x === null || typeof x !== 'object')) {
+            throw new Error(`"${s.name}" has entries written as plain text. Write each as "- entity: …" to edit them here, or keep using the code editor.`)
+          }
+        }
+      }
+      walk(own)
+    },
+  }
 }
 
 export function register(cls) {

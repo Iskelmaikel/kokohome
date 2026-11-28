@@ -14,7 +14,7 @@
  *     - entity: media_player.living_room_lg_tv
  *       down_states: [unavailable]       # override what counts as down
  */
-import { KokoCard, register, clamp, friendlyName, fetchHistory, escapeHtml, lucide, reducedMotion, domainOf, localDay } from './core.js'
+import { KokoCard, register, clamp, friendlyName, fetchHistory, escapeHtml, lucide, reducedMotion, domainOf, localDay, sel, field, row } from './core.js'
 
 const MAGNIFY = 5, SPREAD = 2.4, EASE = 18
 const STATUS_TEXT = { up: 'Operational', degraded: 'Degraded', down: 'Outage', none: 'No data' }
@@ -48,10 +48,17 @@ class UptimeCard extends KokoCard {
   static tag = 'kokonut-uptime-card'
   static cardName = 'Kokonut Uptime Card'
   static description = 'Status-page style uptime bars for your connection and devices, from history.'
+  static form() {
+    return [
+      field('title', sel.text()),
+      row(field('days', sel.number(1, 90)), field('down_after', sel.number(0, 1440, 1, 'min'), 'Down after')),
+      field('entities', sel.list({ entity: ['Entity', sel.entity(), true], name: ['Name', sel.text()] }), 'Entities', null, { required: true }),
+    ]
+  }
   static defaults() { return { title: 'System status', days: 10, down_after: 30 } }
   static getStubConfig(hass) {
     const e = Object.keys(hass.states).filter((x) => hass.states[x].attributes.device_class === 'connectivity').slice(0, 3)
-    return { entities: e.length ? e : ['binary_sensor.internet'] }
+    return { entities: (e.length ? e : ['binary_sensor.internet']).map((entity) => ({ entity })) }
   }
   validate(c) { if (!Array.isArray(c.entities) || !c.entities.length) throw new Error('kokonut-uptime-card: "entities" must be a non-empty list') }
   specs() { return this.config.entities.map((e) => (typeof e === 'string' ? { entity: e } : e)) }

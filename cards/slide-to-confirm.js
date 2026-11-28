@@ -12,7 +12,7 @@
  *   reset_after: 2600                # ms; null keeps it done
  *   confirm_action: { action: perform-action, perform_action: ..., ... }
  */
-import { KokoCard, register, MotionValue, rollSwap, lucide, escapeHtml, friendlyName, domainOf, haptic, ease, wait, reducedMotion, isUnavailable, runAction } from './core.js'
+import { KokoCard, register, MotionValue, rollSwap, lucide, escapeHtml, friendlyName, domainOf, haptic, ease, wait, reducedMotion, isUnavailable, runAction, sel, field, row } from './core.js'
 
 const HEIGHT = 56, INSET = 4, THUMB = HEIGHT - INSET * 2
 const COMMIT_AT = 0.9, FLICK_SPEED = 900, FLICK_FROM = 0.45, OVERDRAG = 8, TAP_SLOP = 4
@@ -43,6 +43,15 @@ class SlideToConfirm extends KokoCard {
   static tag = 'kokonut-slide-to-confirm'
   static cardName = 'Kokonut Slide to Confirm'
   static description = 'Slide to lock/unlock, open the garage, or run anything that needs a deliberate gesture.'
+  static form() {
+    return [
+      field('entity', sel.entity(), 'Entity', 'Labels adapt to locks, covers, alarms and scripts'),
+      field('label', sel.text(), 'Label'),
+      row(field('confirming_label', sel.text(), 'While confirming'), field('done_label', sel.text(), 'When done')),
+      field('reset_after', sel.number(0, 20000, 100, 'ms'), 'Reset after'),
+      field('confirm_action', sel.action(), 'Confirm action'),
+    ]
+  }
   static defaults() { return { reset_after: 2600 } }
   static getStubConfig(hass) {
     const l = Object.keys(hass.states).find((e) => e.startsWith('lock.'))

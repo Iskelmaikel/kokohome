@@ -12,7 +12,7 @@
  *   accent: '#10b981'
  *   height: 288
  */
-import { KokoCard, register, clamp, friendlyName, fetchStatistics, formatNumber, reducedMotion, localDay, dayKey } from './core.js'
+import { KokoCard, register, clamp, friendlyName, fetchStatistics, formatNumber, reducedMotion, localDay, dayKey, sel, field, row } from './core.js'
 
 const DAYS = 7, GAP = 0.18, MAX_HEIGHT = 4.2, DEG = Math.PI / 180
 const PITCH_TERRAIN = 56 * DEG, YAW_TERRAIN = 18 * DEG, YAW_LIMIT = 38 * DEG, PITCH_LIMIT = 66 * DEG
@@ -70,6 +70,14 @@ class ActivityTerrain extends KokoCard {
   static tag = 'kokonut-activity-terrain'
   static cardName = 'Kokonut Activity Terrain'
   static description = 'Daily history as a heatmap that tilts up into an orbitable 3D terrain.'
+  static form() {
+    return [
+      field('entity', sel.entity('sensor'), 'Entity', 'Summed per day for meters, averaged otherwise', { required: true }),
+      field('name', sel.text()),
+      row(field('weeks', sel.number(4, 53)), field('height', sel.number(160, 600, 1, 'px'))),
+      row(field('accent', sel.text(), 'Accent colour'), field('flat', sel.bool(), 'Start flat', 'Heatmap first, tilt to 3D')),
+    ]
+  }
   static defaults() { return { weeks: 26, flat: false, height: 288 } }
   static getStubConfig(hass) {
     const e = Object.keys(hass.states).find((x) => hass.states[x].attributes.state_class === 'total_increasing') || Object.keys(hass.states).find((x) => hass.states[x].attributes.state_class === 'measurement')

@@ -13,7 +13,7 @@
  *   show_label: true
  *   invert: false               # true: on = sun, off = moon
  */
-import { KokoCard, register, escapeHtml, friendlyName, formatState, toggleEntity, haptic, reducedMotion, isUnavailable } from './core.js'
+import { KokoCard, register, escapeHtml, friendlyName, formatState, toggleEntity, haptic, reducedMotion, isUnavailable, sel, field, row } from './core.js'
 
 const EASE_OUT = 'cubic-bezier(0.23, 1, 0.32, 1)'
 const EASE_IN_OUT = 'cubic-bezier(0.65, 0, 0.35, 1)'
@@ -29,6 +29,15 @@ class SwitchButton extends KokoCard {
   static tag = 'kokonut-switch-button'
   static cardName = 'Kokonut Switch Button'
   static description = 'Sun-to-moon morphing switch for night mode, lights or any on/off entity.'
+  static form() {
+    return [
+      field('entity', sel.entity(), 'Entity', null, { required: true }),
+      field('name', sel.text(), 'Name', 'Shown beside the button'),
+      row(field('off_label', sel.text(), 'Off label'), field('on_label', sel.text(), 'On label')),
+      field('size', sel.choose(['sm', 'default', 'lg'])),
+      field('invert', sel.bool(), 'Invert', 'On shows the sun, off the moon'),
+    ]
+  }
   static defaults() { return { size: 'default', show_label: true, on_label: 'Night', off_label: 'Day' } }
   static getStubConfig(hass) {
     const e = Object.keys(hass.states).find((x) => x.startsWith('input_boolean.')) || Object.keys(hass.states).find((x) => x.startsWith('light.'))

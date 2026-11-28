@@ -15,7 +15,7 @@
  *       color: sky                    # sky emerald rose amber violet zinc orange or #hex
  *     - sensor.ac_energy
  */
-import { KokoCard, register, friendlyName, fetchStatistics, formatNumber, escapeHtml, reducedMotion } from './core.js'
+import { KokoCard, register, friendlyName, fetchStatistics, formatNumber, escapeHtml, reducedMotion, sel, field, row } from './core.js'
 
 const SIZE = 240, C = SIZE / 2, R = 90, STROKE = 22, GAP = 2.4, RATE = 11, DAMPING = 0.78, PROJECT = 0.2, TAP_SLOP = 5
 const COLORS = {
@@ -47,10 +47,18 @@ class SpendingRing extends KokoCard {
   static tag = 'kokonut-spending-ring'
   static cardName = 'Kokonut Spending Ring'
   static description = 'Spinnable donut breakdown — energy by device, costs, or any set of sensors.'
+  static form() {
+    return [
+      field('title', sel.text()),
+      field('period', sel.choose(['day', 'week', 'month']), 'Compare by'),
+      row(field('price', sel.number(0, null, 0.0001), 'Price per unit'), field('currency', sel.text())),
+      field('entities', sel.list({ entity: ['Entity', sel.entity('sensor'), true], name: ['Name', sel.text()], color: ['Colour', sel.choose(ORDER, true)] }), 'Sensors', null, { required: true }),
+    ]
+  }
   static defaults() { return { period: 'day' } }
   static getStubConfig(hass) {
     const e = Object.keys(hass.states).filter((x) => hass.states[x].attributes.device_class === 'energy').slice(0, 4)
-    return { title: 'Energy today', entities: e.length ? e : ['sensor.example_energy'] }
+    return { title: 'Energy today', entities: (e.length ? e : ['sensor.example_energy']).map((entity) => ({ entity })) }
   }
   validate(c) { if (!Array.isArray(c.entities) || !c.entities.length) throw new Error('kokonut-spending-ring: "entities" must be a non-empty list') }
   watched() { return this.specs().map((s) => s.entity) }

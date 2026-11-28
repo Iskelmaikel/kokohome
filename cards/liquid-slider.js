@@ -11,7 +11,7 @@
  *   color: sky | amber | emerald | violet | rose | orange | '#hex'
  *   min / max / step / unit                  # optional overrides
  */
-import { KokoCard, register, clamp, numericAdapter, friendlyName, debounce, reducedMotion, isUnavailable, domainOf, formatNumber } from './core.js'
+import { KokoCard, register, clamp, numericAdapter, friendlyName, debounce, reducedMotion, isUnavailable, domainOf, formatNumber, sel, field, row } from './core.js'
 
 const WIDTH = 280, HEIGHT = 360, LEFT = 84, RIGHT = 196
 const CX = (LEFT + RIGHT) / 2, RADIUS = (RIGHT - LEFT) / 2, RY = 9, RIM_Y = 104, FLOOR_Y = 312
@@ -62,6 +62,14 @@ class LiquidSlider extends KokoCard {
   static tag = 'kokonut-liquid-slider'
   static cardName = 'Kokonut Liquid Slider'
   static description = 'Fill a glass with your finger to set volume, brightness, blinds or any number.'
+  static form() {
+    return [
+      field('entity', sel.entity(['light', 'media_player', 'cover', 'fan', 'climate', 'input_number', 'number', 'valve']), 'Entity', 'Light, media volume, cover, fan, climate or number', { required: true }),
+      field('name', sel.text()),
+      field('color', sel.choose(['sky', 'amber', 'emerald', 'violet', 'rose', 'orange'], true), 'Colour', 'A name from the list, or a #hex colour'),
+      row(field('min', sel.number()), field('max', sel.number()), field('step', sel.number(null, null, 0.1)), field('unit', sel.text())),
+    ]
+  }
   static getStubConfig(hass) {
     const e = Object.keys(hass.states).find((x) => x.startsWith('media_player.')) || Object.keys(hass.states).find((x) => x.startsWith('light.'))
     return { entity: e || 'input_number.example' }

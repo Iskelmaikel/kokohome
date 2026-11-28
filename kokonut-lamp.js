@@ -348,7 +348,20 @@ class KokonutLamp extends HTMLElement {
   }
   _render() { if (!this._config) return; this._ensure(); this._root.render(html`<${Lamp} hass=${this._hass} config=${this._config} />`) }
   getCardSize() { return 4 }
-  static getStubConfig() { return { entity: 'light.example' } }
+  static getStubConfig(hass) {
+    const e = hass && Object.keys(hass.states).find((x) => x.startsWith('light.'))
+    return { entity: e || 'light.example' }
+  }
+  // Visual editor, drawn by Home Assistant.
+  static getConfigForm() {
+    return {
+      schema: [
+        { name: 'entity', required: true, selector: { entity: { domain: 'light' } } },
+        { name: 'name', selector: { text: {} } },
+      ],
+      computeLabel: (s) => ({ entity: 'Light', name: 'Name' })[s.name],
+    }
+  }
 }
 
 if (!customElements.get('kokonut-lamp')) customElements.define('kokonut-lamp', KokonutLamp)

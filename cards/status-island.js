@@ -21,7 +21,7 @@
  *       done_label: Laundry done
  *   # any item: status (running|error), active_states, detail, action { label, ...lovelace action }
  */
-import { KokoCard, register, MotionValue, friendlyName, domainOf, escapeHtml, runAction, reducedMotion, haptic, rollDigits, ROLL_CSS } from './core.js'
+import { KokoCard, register, MotionValue, friendlyName, domainOf, escapeHtml, runAction, reducedMotion, haptic, rollDigits, ROLL_CSS, sel, field } from './core.js'
 
 const MORPH = { stiffness: 195, damping: 22.9 } // ≈ { duration: .45, bounce: .18 }
 const EASE = 'cubic-bezier(0.23, 1, 0.32, 1)', MAX_PEEK = 2
@@ -71,6 +71,13 @@ class StatusIsland extends KokoCard {
   static tag = 'kokonut-status-island'
   static cardName = 'Kokonut Status Island'
   static description = "A Dynamic-Island-style pill of what's happening at home right now."
+  static form() {
+    return [
+      field('items', sel.list({ entity: ['Entity', sel.entity(), true], label: ['Label', sel.text()], done_label: ['When done', sel.text()], above: ['Active above', sel.number()], below: ['Active below', sel.number()], status: ['Style', sel.choose(['running', 'error'])] }), 'Items', 'Shown while active, most recent first', { required: true }),
+      field('idle_label', sel.text(), 'When idle'),
+      field('dismiss_after', sel.number(0, 60000, 100, 'ms'), 'Hide done items after'),
+    ]
+  }
   static defaults() { return { idle_label: 'All quiet at home', dismiss_after: 4000 } }
   static getStubConfig(hass) {
     const pick = Object.keys(hass.states).filter((x) => x.startsWith('script.') || x.startsWith('media_player.') || x.startsWith('lock.')).slice(0, 4)

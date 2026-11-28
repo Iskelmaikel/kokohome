@@ -607,11 +607,14 @@ class KokoCard extends HTMLElement {
   static defaults() { return {} }
   static getStubConfig() { return {} }
 
+  // Visual editor: Home Assistant draws it from this, using the card's form().
+  static getConfigForm() { return configForm(this.form ? this.form() : []) }
+
   setConfig(config) {
     if (!config) throw new Error('Invalid configuration')
     this.validate(config)
     this.config = { ...this.constructor.defaults(), ...config }
-    this.toggleAttribute('plain', this.config.card === false)
+    this.toggleAttribute('plain', this.config.card === false || this.config.frameless === true)
     if (this._built) { this._teardown(); this._built = false }
     if (this.isConnected) this._build()
   }
@@ -676,6 +679,57 @@ class KokoCard extends HTMLElement {
   getCardSize() { return 2 }
 }
 
+/* ---------------------------------------------------------------- visual editor
+ * Cards describe their options as ha-form schema items in a static form();
+ * Home Assistant renders the editor (entity pickers, dropdowns, switches…).
+ * Items may carry `label` and `helper`. Options not in the form are kept.
+ */
+const humanize = (n) => (n ? n.charAt(0).toUpperCase() + n.slice(1).replace(/_/g, ' ') : '')
+const sel = {
+  entity: (domain) => ({ entity: domain ? { domain } : {} }),
+  entities: (domain) => ({ entity: { multiple: true, ...(domain ? { domain } : {}) } }),
+  text: () => ({ text: {} }),
+  number: (min, max, step = 1, unit) => ({ number: { mode: 'box', ...(min != null ? { min } : {}), ...(max != null ? { max } : {}), step, ...(unit ? { unit_of_measurement: unit } : {}) } }),
+  bool: () => ({ boolean: {} }),
+  icon: () => ({ icon: {} }),
+  action: () => ({ ui_action: {} }),
+  yaml: () => ({ object: {} }),
+  choose: (options, custom = false) => ({ select: { mode: 'dropdown', custom_value: custom, options: options.map((o) => (typeof o === 'string' ? { value: o, label: humanize(o) } : o)) } }),
+  // A list of entries, each with its own fields: { field: [label, selector, required] }.
+  list: (fields, labelField = 'entity') => ({ object: { multiple: true, label_field: labelField, fields: Object.fromEntries(Object.entries(fields).map(([k, [label, selector, required]]) => [k, { label, selector, ...(required ? { required: true } : {}) }])) } }),
+}
+const field = (name, selector, label, helper, extra) => ({ name, selector, ...(label ? { label } : {}), ...(helper ? { helper } : {}), ...extra })
+const row = (...schema) => ({ type: 'grid', name: '', schema })
+
+const APPEARANCE = {
+  type: 'expandable', name: 'appearance', flatten: true, title: 'Appearance', icon: 'mdi:palette-outline',
+  schema: [
+    field('frameless', sel.bool(), 'No card frame', 'Drops the background and border, e.g. inside another card'),
+    field('theme', sel.choose([{ value: 'light', label: 'Light' }, { value: 'dark', label: 'Dark' }]), 'Theme', 'Empty follows Home Assistant'),
+  ],
+}
+
+function configForm(own) {
+  return {
+    schema: [...own, APPEARANCE],
+    computeLabel: (s) => s.label ?? humanize(s.name),
+    computeHelper: (s) => s.helper,
+    // Lists the form edits must hold { entity: … } entries; plain ids stay in YAML.
+    assertConfig: (config) => {
+      const walk = (items) => {
+        for (const s of items) {
+          if (s.schema) walk(s.schema)
+          const list = config[s.name]
+          if (s.selector && s.selector.object && s.selector.object.multiple && Array.isArray(list) && list.some((x) => x === null || typeof x !== 'object')) {
+            throw new Error(`"${s.name}" has entries written as plain text. Write each as "- entity: …" to edit them here, or keep using the code editor.`)
+          }
+        }
+      }
+      walk(own)
+    },
+  }
+}
+
 function register(cls) {
   if (!customElements.get(cls.tag)) customElements.define(cls.tag, cls)
   window.customCards = window.customCards || []
@@ -725,6 +779,16 @@ class HoldButton extends KokoCard {
   static tag = 'kokonut-hold-button'
   static cardName = 'Kokonut Hold Button'
   static description = 'Press and hold to run a script, scene or any action.'
+  static form() {
+    return [
+      field('entity', sel.entity(), 'Entity', 'Holding runs or toggles it, unless a hold action is set'),
+      row(field('name', sel.text(), 'Label'), field('icon', sel.icon())),
+      row(field('holding_label', sel.text(), 'While holding'), field('complete_label', sel.text(), 'When done')),
+      field('variant', sel.choose(['red', 'green', 'blue', 'orange', 'grey']), 'Colour'),
+      row(field('hold_duration', sel.number(300, 5000, 100, 'ms'), 'Hold for'), field('reset_after', sel.number(0, 10000, 100, 'ms'), 'Reset after', '0 keeps it done')),
+      field('hold_action', sel.action(), 'Hold action'),
+    ]
+  }
   static defaults() { return { variant: 'red', hold_duration: 1200, reset_after: 1800, holding_label: 'Keep holding' } }
   static getStubConfig(hass) {
     const s = Object.keys(hass.states).find((e) => e.startsWith('script.'))
@@ -929,6 +993,15 @@ class SlideToConfirm extends KokoCard {
   static tag = 'kokonut-slide-to-confirm'
   static cardName = 'Kokonut Slide to Confirm'
   static description = 'Slide to lock/unlock, open the garage, or run anything that needs a deliberate gesture.'
+  static form() {
+    return [
+      field('entity', sel.entity(), 'Entity', 'Labels adapt to locks, covers, alarms and scripts'),
+      field('label', sel.text(), 'Label'),
+      row(field('confirming_label', sel.text(), 'While confirming'), field('done_label', sel.text(), 'When done')),
+      field('reset_after', sel.number(0, 20000, 100, 'ms'), 'Reset after'),
+      field('confirm_action', sel.action(), 'Confirm action'),
+    ]
+  }
   static defaults() { return { reset_after: 2600 } }
   static getStubConfig(hass) {
     const l = Object.keys(hass.states).find((e) => e.startsWith('lock.'))
@@ -1184,6 +1257,15 @@ class SwitchButton extends KokoCard {
   static tag = 'kokonut-switch-button'
   static cardName = 'Kokonut Switch Button'
   static description = 'Sun-to-moon morphing switch for night mode, lights or any on/off entity.'
+  static form() {
+    return [
+      field('entity', sel.entity(), 'Entity', null, { required: true }),
+      field('name', sel.text(), 'Name', 'Shown beside the button'),
+      row(field('off_label', sel.text(), 'Off label'), field('on_label', sel.text(), 'On label')),
+      field('size', sel.choose(['sm', 'default', 'lg'])),
+      field('invert', sel.bool(), 'Invert', 'On shows the sun, off the moon'),
+    ]
+  }
   static defaults() { return { size: 'default', show_label: true, on_label: 'Night', off_label: 'Day' } }
   static getStubConfig(hass) {
     const e = Object.keys(hass.states).find((x) => x.startsWith('input_boolean.')) || Object.keys(hass.states).find((x) => x.startsWith('light.'))
@@ -1331,6 +1413,16 @@ class BellButton extends KokoCard {
   static tag = 'kokonut-bell-button'
   static cardName = 'Kokonut Bell Button'
   static description = 'Notification toggle with a physically swinging bell that rings when your doorbell fires.'
+  static form() {
+    return [
+      field('entity', sel.entity(), 'Entity', 'On means notifying', { required: true }),
+      field('ring_entity', sel.entity(), 'Ring when this turns on'),
+      field('count_entity', sel.entity('sensor'), 'Count'),
+      field('name', sel.text(), 'Name', 'Shown beside the button'),
+      row(field('label', sel.text(), 'Off label'), field('subscribed_label', sel.text(), 'On label')),
+      field('variant', sel.choose(['default', 'compact', 'icon'])),
+    ]
+  }
   static defaults() { return { variant: 'default', label: 'Notify me', subscribed_label: 'Notifying' } }
   static getStubConfig(hass) {
     const e = Object.keys(hass.states).find((x) => x.startsWith('input_boolean.') || x.startsWith('automation.'))
@@ -1583,6 +1675,15 @@ class ParticleButton extends KokoCard {
   static tag = 'kokonut-particle-button'
   static cardName = 'Kokonut Particle Button'
   static description = 'Run a scene or script: spinner while it runs, then a check and a burst of particles.'
+  static form() {
+    return [
+      field('entity', sel.entity(), 'Entity', 'Tapping runs or toggles it, unless a tap action is set'),
+      row(field('name', sel.text(), 'Label'), field('icon', sel.icon())),
+      row(field('pending_label', sel.text(), 'While running'), field('success_label', sel.text(), 'On success'), field('error_label', sel.text(), 'On error')),
+      field('variant', sel.choose(['default', 'outline', 'secondary']), 'Style'),
+      field('tap_action', sel.action(), 'Tap action'),
+    ]
+  }
   static defaults() { return { variant: 'default', pending_label: 'Running', success_label: 'Done', error_label: 'Try again', particles: true, success_duration: 1600, error_duration: 3200 } }
   static getStubConfig(hass) {
     const e = Object.keys(hass.states).find((x) => x.startsWith('scene.')) || Object.keys(hass.states).find((x) => x.startsWith('script.'))
@@ -1778,6 +1879,14 @@ class DetentDial extends KokoCard {
   static tag = 'kokonut-detent-dial'
   static cardName = 'Kokonut Detent Dial'
   static description = 'Rotary knob with detents for AC temperature, volume, brightness or any number.'
+  static form() {
+    return [
+      field('entity', sel.entity(['climate', 'input_number', 'number', 'light', 'media_player', 'cover', 'fan', 'valve']), 'Entity', 'Climate, number, light, media volume, cover, fan or valve', { required: true }),
+      row(field('name', sel.text()), field('label', sel.text(), 'Label', 'Inside the knob')),
+      row(field('min', sel.number()), field('max', sel.number()), field('step', sel.number(null, null, 0.1))),
+      row(field('size', sel.number(120, 400, 1, 'px'), 'Size', 'Largest diameter'), field('accent', sel.text(), 'Accent colour')),
+    ]
+  }
   static defaults() { return { size: 240 } }
   static getStubConfig(hass) {
     const e = Object.keys(hass.states).find((x) => x.startsWith('climate.')) || Object.keys(hass.states).find((x) => x.startsWith('input_number.'))
@@ -2367,6 +2476,13 @@ class WheelPicker extends KokoCard {
   static tag = 'kokonut-wheel-picker'
   static cardName = 'Kokonut Wheel Picker'
   static description = 'iOS-style drum picker for AC mode and fan, input selects, sources or an alarm time.'
+  static form() {
+    return [
+      field('entity', sel.entity(), 'Entity', 'Climate gets Mode and Fan drums; selects and times work too'),
+      field('name', sel.text()),
+      field('columns', sel.list({ entity: ['Entity', sel.entity(), true], attribute: ['Attribute', sel.text()] }), 'Or columns', 'One drum each, e.g. a climate with attribute fan_mode'),
+    ]
+  }
   static defaults() { return { show_labels: true } }
   static getStubConfig(hass) {
     const e = Object.keys(hass.states).find((x) => x.startsWith('climate.')) || Object.keys(hass.states).find((x) => x.startsWith('input_select.'))
@@ -2543,6 +2659,14 @@ class LiquidSlider extends KokoCard {
   static tag = 'kokonut-liquid-slider'
   static cardName = 'Kokonut Liquid Slider'
   static description = 'Fill a glass with your finger to set volume, brightness, blinds or any number.'
+  static form() {
+    return [
+      field('entity', sel.entity(['light', 'media_player', 'cover', 'fan', 'climate', 'input_number', 'number', 'valve']), 'Entity', 'Light, media volume, cover, fan, climate or number', { required: true }),
+      field('name', sel.text()),
+      field('color', sel.choose(['sky', 'amber', 'emerald', 'violet', 'rose', 'orange'], true), 'Colour', 'A name from the list, or a #hex colour'),
+      row(field('min', sel.number()), field('max', sel.number()), field('step', sel.number(null, null, 0.1)), field('unit', sel.text())),
+    ]
+  }
   static getStubConfig(hass) {
     const e = Object.keys(hass.states).find((x) => x.startsWith('media_player.')) || Object.keys(hass.states).find((x) => x.startsWith('light.'))
     return { entity: e || 'input_number.example' }
@@ -2890,6 +3014,16 @@ class SplitFlap extends KokoCard {
   static tag = 'kokonut-split-flap'
   static cardName = 'Kokonut Split Flap'
   static description = 'Departure-board split-flap display for a clock or sensor values.'
+  static form() {
+    return [
+      field('clock', sel.bool(), 'Show a clock'),
+      field('clock_format', sel.choose([{ value: '24h', label: '24-hour' }, { value: '12h', label: '12-hour' }]), 'Clock format'),
+      field('entity', sel.entity(), 'Or one entity'),
+      field('entities', sel.list({ entity: ['Entity', sel.entity(), true], label: ['Label', sel.text()] }), 'Or cycle through entities'),
+      field('name', sel.text(), 'Caption'),
+      row(field('interval', sel.number(1000, 60000, 100, 'ms'), 'Per item'), field('length', sel.number(1, 30), 'Tiles')),
+    ]
+  }
   static defaults() { return { interval: 3800, clock_format: '24h', size: 'auto' } }
   static getStubConfig() { return { clock: true } }
   watched() { return [this.config.entity, ...(this.config.entities || []).map((e) => (typeof e === 'string' ? e : e.entity))].filter(Boolean) }
@@ -3061,10 +3195,18 @@ class SpendingRing extends KokoCard {
   static tag = 'kokonut-spending-ring'
   static cardName = 'Kokonut Spending Ring'
   static description = 'Spinnable donut breakdown — energy by device, costs, or any set of sensors.'
+  static form() {
+    return [
+      field('title', sel.text()),
+      field('period', sel.choose(['day', 'week', 'month']), 'Compare by'),
+      row(field('price', sel.number(0, null, 0.0001), 'Price per unit'), field('currency', sel.text())),
+      field('entities', sel.list({ entity: ['Entity', sel.entity('sensor'), true], name: ['Name', sel.text()], color: ['Colour', sel.choose(ORDER, true)] }), 'Sensors', null, { required: true }),
+    ]
+  }
   static defaults() { return { period: 'day' } }
   static getStubConfig(hass) {
     const e = Object.keys(hass.states).filter((x) => hass.states[x].attributes.device_class === 'energy').slice(0, 4)
-    return { title: 'Energy today', entities: e.length ? e : ['sensor.example_energy'] }
+    return { title: 'Energy today', entities: (e.length ? e : ['sensor.example_energy']).map((entity) => ({ entity })) }
   }
   validate(c) { if (!Array.isArray(c.entities) || !c.entities.length) throw new Error('kokonut-spending-ring: "entities" must be a non-empty list') }
   watched() { return this.specs().map((s) => s.entity) }
@@ -3346,6 +3488,12 @@ class ActivityRings extends KokoCard {
   static tag = 'kokonut-activity-rings'
   static cardName = 'Kokonut Activity Rings'
   static description = 'Apple-Watch-style goal rings for energy, steps, water or any sensor vs a target.'
+  static form() {
+    return [
+      field('title', sel.text()),
+      field('rings', sel.list({ entity: ['Entity', sel.entity(), true], target: ['Goal (number or entity)', sel.text()], label: ['Label', sel.text()], unit: ['Unit', sel.text()], color: ['Colour', sel.text()] }), 'Rings', 'Outermost first'),
+    ]
+  }
   static defaults() { return { title: 'Activity' } }
   static getStubConfig(hass) {
     const e = Object.keys(hass.states).filter((x) => x.startsWith('sensor.') && !Number.isNaN(Number(hass.states[x].state))).slice(0, 3)
@@ -3589,10 +3737,19 @@ class MetricCard extends KokoCard {
   static tag = 'kokonut-metric-card'
   static cardName = 'Kokonut Metric Card'
   static description = 'Statistics card: period total vs previous period, scrubbable chart and breakdown.'
+  static form() {
+    return [
+      field('name', sel.text()),
+      field('segments', sel.list({ entity: ['Entity', sel.entity('sensor'), true], name: ['Name', sel.text()] }), 'Sensors', 'With long-term statistics, e.g. energy'),
+      row(field('default_period', sel.choose([{ value: '7', label: '7 days' }, { value: '30', label: '30 days' }, { value: '90', label: '90 days' }]), 'Show first'), field('aggregate', sel.choose(['auto', 'sum', 'mean']), 'Combine days by')),
+      row(field('price', sel.number(0, null, 0.0001), 'Price per unit'), field('currency', sel.text())),
+      field('higher_is_better', sel.bool(), 'Higher is better', 'Colours an increase green instead of red'),
+    ]
+  }
   static defaults() { return { periods: [7, 30, 90], default_period: 30, aggregate: 'auto', higher_is_better: false, events: [] } }
   static getStubConfig(hass) {
     const e = Object.keys(hass.states).filter((x) => hass.states[x].attributes.state_class === 'total_increasing').slice(0, 3)
-    return { name: 'Energy', segments: e.length ? e : ['sensor.example_energy'] }
+    return { name: 'Energy', segments: (e.length ? e : ['sensor.example_energy']).map((entity) => ({ entity })) }
   }
   validate(c) {
     if (!c.segments && !c.entity) throw new Error('kokonut-metric-card: set "entity" or "segments"')
@@ -3683,7 +3840,7 @@ class MetricCard extends KokoCard {
   }
 
   build() {
-    this.period = this.config.default_period
+    this.period = Number(this.config.default_period) || 30
     this.focus = null; this.cursor = null; this.range = null; this.drag = null
     this.points = null
     this.shown = null
@@ -3970,10 +4127,17 @@ class UptimeCard extends KokoCard {
   static tag = 'kokonut-uptime-card'
   static cardName = 'Kokonut Uptime Card'
   static description = 'Status-page style uptime bars for your connection and devices, from history.'
+  static form() {
+    return [
+      field('title', sel.text()),
+      row(field('days', sel.number(1, 90)), field('down_after', sel.number(0, 1440, 1, 'min'), 'Down after')),
+      field('entities', sel.list({ entity: ['Entity', sel.entity(), true], name: ['Name', sel.text()] }), 'Entities', null, { required: true }),
+    ]
+  }
   static defaults() { return { title: 'System status', days: 10, down_after: 30 } }
   static getStubConfig(hass) {
     const e = Object.keys(hass.states).filter((x) => hass.states[x].attributes.device_class === 'connectivity').slice(0, 3)
-    return { entities: e.length ? e : ['binary_sensor.internet'] }
+    return { entities: (e.length ? e : ['binary_sensor.internet']).map((entity) => ({ entity })) }
   }
   validate(c) { if (!Array.isArray(c.entities) || !c.entities.length) throw new Error('kokonut-uptime-card: "entities" must be a non-empty list') }
   specs() { return this.config.entities.map((e) => (typeof e === 'string' ? { entity: e } : e)) }
@@ -4294,6 +4458,14 @@ class ActivityTerrain extends KokoCard {
   static tag = 'kokonut-activity-terrain'
   static cardName = 'Kokonut Activity Terrain'
   static description = 'Daily history as a heatmap that tilts up into an orbitable 3D terrain.'
+  static form() {
+    return [
+      field('entity', sel.entity('sensor'), 'Entity', 'Summed per day for meters, averaged otherwise', { required: true }),
+      field('name', sel.text()),
+      row(field('weeks', sel.number(4, 53)), field('height', sel.number(160, 600, 1, 'px'))),
+      row(field('accent', sel.text(), 'Accent colour'), field('flat', sel.bool(), 'Start flat', 'Heatmap first, tilt to 3D')),
+    ]
+  }
   static defaults() { return { weeks: 26, flat: false, height: 288 } }
   static getStubConfig(hass) {
     const e = Object.keys(hass.states).find((x) => hass.states[x].attributes.state_class === 'total_increasing') || Object.keys(hass.states).find((x) => hass.states[x].attributes.state_class === 'measurement')
@@ -4691,6 +4863,13 @@ class NotificationStack extends KokoCard {
   static tag = 'kokonut-notification-stack'
   static cardName = 'Kokonut Notification Stack'
   static description = "Home Assistant's notifications as a swipe-to-dismiss stack."
+  static form() {
+    return [
+      field('title', sel.text()),
+      field('empty_text', sel.text(), 'When empty'),
+      field('max', sel.number(1, 100), 'Show at most'),
+    ]
+  }
   static defaults() { return { title: 'Notifications', empty_text: "You're all caught up.", max: 20 } }
   static getStubConfig() { return {} }
   watched() { return [] }
@@ -5083,6 +5262,13 @@ class NowPlaying extends KokoCard {
   static tag = 'kokonut-now-playing'
   static cardName = 'Kokonut Now Playing'
   static description = 'A spinning, scrubbable record for any media player.'
+  static form() {
+    return [
+      field('entity', sel.entity('media_player'), 'Media player', null, { required: true }),
+      field('name', sel.text()),
+      field('accent', sel.text(), 'Accent colour'),
+    ]
+  }
   static defaults() { return { accent: '#f97316' } }
   static getStubConfig(hass) { const e = Object.keys(hass.states).find((x) => x.startsWith('media_player.')); return { entity: e || 'media_player.example' } }
   validate(c) { if (!c.entity || domainOf(c.entity) !== 'media_player') throw new Error('kokonut-now-playing: "entity" must be a media_player') }
@@ -5546,6 +5732,13 @@ class LightboxGrid extends KokoCard {
   static tag = 'kokonut-lightbox-grid'
   static cardName = 'Kokonut Lightbox Grid'
   static description = 'Camera snapshot wall whose tiles grow into a swipeable full-screen viewer.'
+  static form() {
+    return [
+      field('entities', sel.entities('camera'), 'Cameras'),
+      field('refresh', sel.number(1, 300, 1, 's'), 'Refresh every'),
+      field('images', sel.list({ url: ['Image URL', sel.text(), true], caption: ['Caption', sel.text()] }, 'url'), 'Or images'),
+    ]
+  }
   static defaults() { return { refresh: 10 } }
   static getStubConfig(hass) { return { entities: Object.keys(hass.states).filter((x) => x.startsWith('camera.')).slice(0, 4) } }
   validate(c) { if (!(Array.isArray(c.entities) && c.entities.length) && !(Array.isArray(c.images) && c.images.length)) throw new Error('kokonut-lightbox-grid: set "entities" (cameras) or "images"') }
@@ -5898,6 +6091,12 @@ class SwipeTabs extends KokoCard {
   static tag = 'kokonut-swipe-tabs'
   static cardName = 'Kokonut Swipe Tabs'
   static description = 'Swipeable tabs that hold any cards — rooms, floors or modes in one card.'
+  static form() {
+    return [
+      field('tabs', sel.list({ title: ['Title', sel.text(), true], icon: ['Icon', sel.icon()], cards: ['Cards', sel.yaml()] }, 'title'), 'Tabs', 'Each tab holds a list of card configurations', { required: true }),
+      field('default_tab', sel.number(0, 20), 'Open first', '0 is the first tab'),
+    ]
+  }
   static defaults() { return { default_tab: 0, swipe: true, card: false } }
   static getStubConfig() { return { tabs: [{ title: 'One', cards: [{ type: 'markdown', content: 'First tab' }] }, { title: 'Two', cards: [{ type: 'markdown', content: 'Second tab' }] }] } }
   validate(c) { if (!Array.isArray(c.tabs) || !c.tabs.length) throw new Error('kokonut-swipe-tabs: "tabs" must be a non-empty list') }
@@ -6100,6 +6299,13 @@ class FlickCard extends KokoCard {
   static tag = 'kokonut-flick-card'
   static cardName = 'Kokonut Flick Card'
   static description = 'A two-sided card you flick over like a coin — any card on each face.'
+  static form() {
+    return [
+      field('axis', sel.choose([{ value: 'y', label: 'Vertical' }, { value: 'x', label: 'Horizontal' }]), 'Flip direction'),
+      field('front', sel.yaml(), 'Front card', 'A card configuration, as in YAML', { required: true }),
+      field('back', sel.yaml(), 'Back card', 'A card configuration, as in YAML', { required: true }),
+    ]
+  }
   static defaults() { return { axis: 'y' } }
   static getStubConfig() { return { front: { type: 'markdown', content: '## Front\nFlick me' }, back: { type: 'markdown', content: '## Back' } } }
   validate(c) { if (!c.front || !c.back) throw new Error('kokonut-flick-card: set "front" and "back" cards') }
@@ -6321,6 +6527,13 @@ class MomentumRail extends KokoCard {
   static tag = 'kokonut-momentum-rail'
   static cardName = 'Kokonut Momentum Rail'
   static description = 'A flickable cover-flow carousel of any cards.'
+  static form() {
+    return [
+      row(field('title', sel.text()), field('eyebrow', sel.text(), 'Small text above')),
+      field('card_width', sel.number(120, 600, 10, 'px'), 'Card width'),
+      field('cards', sel.yaml(), 'Cards', 'A list of card configurations, as in YAML', { required: true }),
+    ]
+  }
   static defaults() { return { card_width: 240 } }
   static getStubConfig() { return { title: 'Rail', cards: [1, 2, 3].map((n) => ({ type: 'markdown', content: `Card ${n}` })) } }
   validate(c) { if (!Array.isArray(c.cards) || !c.cards.length) throw new Error('kokonut-momentum-rail: "cards" must be a non-empty list') }
@@ -6582,6 +6795,13 @@ class StatusIsland extends KokoCard {
   static tag = 'kokonut-status-island'
   static cardName = 'Kokonut Status Island'
   static description = "A Dynamic-Island-style pill of what's happening at home right now."
+  static form() {
+    return [
+      field('items', sel.list({ entity: ['Entity', sel.entity(), true], label: ['Label', sel.text()], done_label: ['When done', sel.text()], above: ['Active above', sel.number()], below: ['Active below', sel.number()], status: ['Style', sel.choose(['running', 'error'])] }), 'Items', 'Shown while active, most recent first', { required: true }),
+      field('idle_label', sel.text(), 'When idle'),
+      field('dismiss_after', sel.number(0, 60000, 100, 'ms'), 'Hide done items after'),
+    ]
+  }
   static defaults() { return { idle_label: 'All quiet at home', dismiss_after: 4000 } }
   static getStubConfig(hass) {
     const pick = Object.keys(hass.states).filter((x) => x.startsWith('script.') || x.startsWith('media_player.') || x.startsWith('lock.')).slice(0, 4)
@@ -6834,6 +7054,14 @@ class ToolDock extends KokoCard {
   static tag = 'kokonut-tool-dock'
   static cardName = 'Kokonut Tool Dock'
   static description = 'A Figma-style dock for house modes or scenes, with a sliding plate; throwable over a canvas card.'
+  static form() {
+    return [
+      field('entity', sel.entity(['input_select', 'select']), 'Mode selector', 'One tool per option'),
+      field('tools', sel.list({ entity: ['Entity', sel.entity(), true], label: ['Label', sel.text()], icon: ['Icon', sel.icon()] }), 'Or tools', 'Scenes or scripts'),
+      field('edge', sel.choose(['top', 'right', 'bottom', 'left']), 'Dock edge'),
+      field('canvas', sel.yaml(), 'Canvas card', 'Optional card the dock floats over, as in YAML'),
+    ]
+  }
   static defaults() { return { edge: 'bottom', icons: {} } }
   static getStubConfig(hass) {
     const sel = Object.keys(hass.states).find((x) => x.startsWith('input_select.'))
@@ -7471,7 +7699,20 @@ class KokonutLamp extends HTMLElement {
   }
   _render() { if (!this._config) return; this._ensure(); this._root.render(html`<${Lamp} hass=${this._hass} config=${this._config} />`) }
   getCardSize() { return 4 }
-  static getStubConfig() { return { entity: 'light.example' } }
+  static getStubConfig(hass) {
+    const e = hass && Object.keys(hass.states).find((x) => x.startsWith('light.'))
+    return { entity: e || 'light.example' }
+  }
+  // Visual editor, drawn by Home Assistant.
+  static getConfigForm() {
+    return {
+      schema: [
+        { name: 'entity', required: true, selector: { entity: { domain: 'light' } } },
+        { name: 'name', selector: { text: {} } },
+      ],
+      computeLabel: (s) => ({ entity: 'Light', name: 'Name' })[s.name],
+    }
+  }
 }
 
 if (!customElements.get('kokonut-lamp')) customElements.define('kokonut-lamp', KokonutLamp)

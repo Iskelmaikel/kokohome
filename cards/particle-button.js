@@ -15,7 +15,7 @@
  *   tap_action: { ... }                # any Lovelace action instead
  *   particles: true
  */
-import { KokoCard, register, rollSwap, icon, lucide, escapeHtml, friendlyName, haptic, reducedMotion, wait, isUnavailable, runAction } from './core.js'
+import { KokoCard, register, rollSwap, icon, lucide, escapeHtml, friendlyName, haptic, reducedMotion, wait, isUnavailable, runAction, sel, field, row } from './core.js'
 
 const PARTICLE_COUNT = 18, GRAVITY = 0.0016, DRAG = 0.0022, LIFETIME = 650, BLEED = 64
 const SPINNER = `<svg width="16" height="16" fill="none" viewBox="0 0 16 16" aria-hidden="true" class="spin"><circle cx="8" cy="8" r="6" stroke="currentColor" stroke-width="2" opacity=".25"/><path d="M14 8a6 6 0 0 0-6-6" stroke="currentColor" stroke-linecap="round" stroke-width="2"/></svg>`
@@ -38,6 +38,15 @@ class ParticleButton extends KokoCard {
   static tag = 'kokonut-particle-button'
   static cardName = 'Kokonut Particle Button'
   static description = 'Run a scene or script: spinner while it runs, then a check and a burst of particles.'
+  static form() {
+    return [
+      field('entity', sel.entity(), 'Entity', 'Tapping runs or toggles it, unless a tap action is set'),
+      row(field('name', sel.text(), 'Label'), field('icon', sel.icon())),
+      row(field('pending_label', sel.text(), 'While running'), field('success_label', sel.text(), 'On success'), field('error_label', sel.text(), 'On error')),
+      field('variant', sel.choose(['default', 'outline', 'secondary']), 'Style'),
+      field('tap_action', sel.action(), 'Tap action'),
+    ]
+  }
   static defaults() { return { variant: 'default', pending_label: 'Running', success_label: 'Done', error_label: 'Try again', particles: true, success_duration: 1600, error_duration: 3200 } }
   static getStubConfig(hass) {
     const e = Object.keys(hass.states).find((x) => x.startsWith('scene.')) || Object.keys(hass.states).find((x) => x.startsWith('script.'))

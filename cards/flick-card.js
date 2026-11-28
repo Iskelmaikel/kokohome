@@ -12,7 +12,7 @@
  *   front: { type: picture-entity, entity: camera.doggy_cam }
  *   back:  { type: custom:kokonut-now-playing, entity: media_player.living_room_lg_tv }
  */
-import { KokoCard, register, NestedCards, reducedMotion, haptic } from './core.js'
+import { KokoCard, register, NestedCards, reducedMotion, haptic, sel, field } from './core.js'
 
 const DEG_PER_PX = 0.6, STIFFNESS = 170, DAMPING = 20, PROJECTION = 0.22, FLICK_SPEED = 450, MAX_HALF_TURNS = 6
 const DRAG_SLOP = 4, LIFT = 36, TILT = 6, THICKNESS = 6, SLICES = 7, SUBSTEP = 1 / 240, VELOCITY_WINDOW = 80
@@ -26,6 +26,13 @@ class FlickCard extends KokoCard {
   static tag = 'kokonut-flick-card'
   static cardName = 'Kokonut Flick Card'
   static description = 'A two-sided card you flick over like a coin — any card on each face.'
+  static form() {
+    return [
+      field('axis', sel.choose([{ value: 'y', label: 'Vertical' }, { value: 'x', label: 'Horizontal' }]), 'Flip direction'),
+      field('front', sel.yaml(), 'Front card', 'A card configuration, as in YAML', { required: true }),
+      field('back', sel.yaml(), 'Back card', 'A card configuration, as in YAML', { required: true }),
+    ]
+  }
   static defaults() { return { axis: 'y' } }
   static getStubConfig() { return { front: { type: 'markdown', content: '## Front\nFlick me' }, back: { type: 'markdown', content: '## Back' } } }
   validate(c) { if (!c.front || !c.back) throw new Error('kokonut-flick-card: set "front" and "back" cards') }

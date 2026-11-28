@@ -10,7 +10,7 @@
  *   empty_text: You're all caught up.
  *   max: 20
  */
-import { KokoCard, register, escapeHtml, icon, lucide, reducedMotion, haptic } from './core.js'
+import { KokoCard, register, escapeHtml, icon, lucide, reducedMotion, haptic, sel, field } from './core.js'
 
 const PEEK = 10, VISIBLE_BEHIND = 2, GAP = 8, FALLBACK_HEIGHT = 76
 const DISMISS_DISTANCE = 100, DISMISS_VELOCITY = 0.11, AXIS_LOCK = 6
@@ -41,6 +41,13 @@ class NotificationStack extends KokoCard {
   static tag = 'kokonut-notification-stack'
   static cardName = 'Kokonut Notification Stack'
   static description = "Home Assistant's notifications as a swipe-to-dismiss stack."
+  static form() {
+    return [
+      field('title', sel.text()),
+      field('empty_text', sel.text(), 'When empty'),
+      field('max', sel.number(1, 100), 'Show at most'),
+    ]
+  }
   static defaults() { return { title: 'Notifications', empty_text: "You're all caught up.", max: 20 } }
   static getStubConfig() { return {} }
   watched() { return [] }

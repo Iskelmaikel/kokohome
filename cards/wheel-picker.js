@@ -17,7 +17,7 @@
  *   name: Living room AC
  *   show_labels: true
  */
-import { KokoCard, register, MotionValue, clamp, friendlyName, domainOf, debounce, reducedMotion, isUnavailable, escapeHtml } from './core.js'
+import { KokoCard, register, MotionValue, clamp, friendlyName, domainOf, debounce, reducedMotion, isUnavailable, escapeHtml, sel, field } from './core.js'
 
 const ITEM_HEIGHT = 36, ITEM_ANGLE = 20
 const RADIUS = Math.round((ITEM_HEIGHT / 2 / Math.tan((ITEM_ANGLE / 2) * (Math.PI / 180))) * 100) / 100
@@ -264,6 +264,13 @@ class WheelPicker extends KokoCard {
   static tag = 'kokonut-wheel-picker'
   static cardName = 'Kokonut Wheel Picker'
   static description = 'iOS-style drum picker for AC mode and fan, input selects, sources or an alarm time.'
+  static form() {
+    return [
+      field('entity', sel.entity(), 'Entity', 'Climate gets Mode and Fan drums; selects and times work too'),
+      field('name', sel.text()),
+      field('columns', sel.list({ entity: ['Entity', sel.entity(), true], attribute: ['Attribute', sel.text()] }), 'Or columns', 'One drum each, e.g. a climate with attribute fan_mode'),
+    ]
+  }
   static defaults() { return { show_labels: true } }
   static getStubConfig(hass) {
     const e = Object.keys(hass.states).find((x) => x.startsWith('climate.')) || Object.keys(hass.states).find((x) => x.startsWith('input_select.'))

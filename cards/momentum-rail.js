@@ -13,7 +13,7 @@
  *     - { type: custom:kokonut-lamp, entity: light.standing_light_1 }
  *     - { type: custom:kokonut-detent-dial, entity: climate.living_room_ac }
  */
-import { KokoCard, register, clamp, escapeHtml, lucide, NestedCards, reducedMotion } from './core.js'
+import { KokoCard, register, clamp, escapeHtml, lucide, NestedCards, reducedMotion, sel, field, row } from './core.js'
 
 const STIFFNESS = 170, DAMPING = 26, DECELERATION = 0.997, DRAG_THRESHOLD = 4
 const rubber = (o, size) => Math.sign(o) * (1 - 1 / ((Math.abs(o) * 0.55) / size + 1)) * size
@@ -22,6 +22,13 @@ class MomentumRail extends KokoCard {
   static tag = 'kokonut-momentum-rail'
   static cardName = 'Kokonut Momentum Rail'
   static description = 'A flickable cover-flow carousel of any cards.'
+  static form() {
+    return [
+      row(field('title', sel.text()), field('eyebrow', sel.text(), 'Small text above')),
+      field('card_width', sel.number(120, 600, 10, 'px'), 'Card width'),
+      field('cards', sel.yaml(), 'Cards', 'A list of card configurations, as in YAML', { required: true }),
+    ]
+  }
   static defaults() { return { card_width: 240 } }
   static getStubConfig() { return { title: 'Rail', cards: [1, 2, 3].map((n) => ({ type: 'markdown', content: `Card ${n}` })) } }
   validate(c) { if (!Array.isArray(c.cards) || !c.cards.length) throw new Error('kokonut-momentum-rail: "cards" must be a non-empty list') }

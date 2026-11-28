@@ -15,7 +15,7 @@
  *   reset_after: 1800               # ms, 0 keeps the complete state
  *   hold_action: { action: perform-action, perform_action: script.turn_on, target: {...} }
  */
-import { KokoCard, register, MotionValue, rollSwap, icon, escapeHtml, friendlyName, haptic, ease, reducedMotion, isUnavailable } from './core.js'
+import { KokoCard, register, MotionValue, rollSwap, icon, escapeHtml, friendlyName, haptic, ease, reducedMotion, isUnavailable, sel, field, row } from './core.js'
 
 const DEFAULTS = {
   red: { icon: 'mdi:delete', verb: 'Hold to run', done: 'Done' },
@@ -32,6 +32,16 @@ class HoldButton extends KokoCard {
   static tag = 'kokonut-hold-button'
   static cardName = 'Kokonut Hold Button'
   static description = 'Press and hold to run a script, scene or any action.'
+  static form() {
+    return [
+      field('entity', sel.entity(), 'Entity', 'Holding runs or toggles it, unless a hold action is set'),
+      row(field('name', sel.text(), 'Label'), field('icon', sel.icon())),
+      row(field('holding_label', sel.text(), 'While holding'), field('complete_label', sel.text(), 'When done')),
+      field('variant', sel.choose(['red', 'green', 'blue', 'orange', 'grey']), 'Colour'),
+      row(field('hold_duration', sel.number(300, 5000, 100, 'ms'), 'Hold for'), field('reset_after', sel.number(0, 10000, 100, 'ms'), 'Reset after', '0 keeps it done')),
+      field('hold_action', sel.action(), 'Hold action'),
+    ]
+  }
   static defaults() { return { variant: 'red', hold_duration: 1200, reset_after: 1800, holding_label: 'Keep holding' } }
   static getStubConfig(hass) {
     const s = Object.keys(hass.states).find((e) => e.startsWith('script.'))

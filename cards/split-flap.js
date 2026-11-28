@@ -19,7 +19,7 @@
  *   name: Living room            # small caption under the board
  *   size: auto | 36              # font size in px
  */
-import { KokoCard, register, formatState, reducedMotion, escapeHtml } from './core.js'
+import { KokoCard, register, formatState, reducedMotion, escapeHtml, sel, field, row } from './core.js'
 
 const CHARSET = " ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789:.-/&!?°%+,'"
 const FLIP = 56, STAGGER = 40
@@ -70,6 +70,16 @@ class SplitFlap extends KokoCard {
   static tag = 'kokonut-split-flap'
   static cardName = 'Kokonut Split Flap'
   static description = 'Departure-board split-flap display for a clock or sensor values.'
+  static form() {
+    return [
+      field('clock', sel.bool(), 'Show a clock'),
+      field('clock_format', sel.choose([{ value: '24h', label: '24-hour' }, { value: '12h', label: '12-hour' }]), 'Clock format'),
+      field('entity', sel.entity(), 'Or one entity'),
+      field('entities', sel.list({ entity: ['Entity', sel.entity(), true], label: ['Label', sel.text()] }), 'Or cycle through entities'),
+      field('name', sel.text(), 'Caption'),
+      row(field('interval', sel.number(1000, 60000, 100, 'ms'), 'Per item'), field('length', sel.number(1, 30), 'Tiles')),
+    ]
+  }
   static defaults() { return { interval: 3800, clock_format: '24h', size: 'auto' } }
   static getStubConfig() { return { clock: true } }
   watched() { return [this.config.entity, ...(this.config.entities || []).map((e) => (typeof e === 'string' ? e : e.entity))].filter(Boolean) }

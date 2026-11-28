@@ -13,7 +13,7 @@
  *     - url: /local/photo.jpg
  *       caption: Holiday
  */
-import { KokoCard, register, MotionValue, friendlyName, escapeHtml, fire, ease, reducedMotion, haptic } from './core.js'
+import { KokoCard, register, MotionValue, friendlyName, escapeHtml, fire, ease, reducedMotion, haptic, sel, field } from './core.js'
 
 const OPEN = { stiffness: 158, damping: 22.1 }, CLOSE = { stiffness: 224, damping: 27.5 }, SETTLE = { stiffness: 322, damping: 28.7 }
 const MARGIN = 48, MARGIN_SMALL = 12, CAPTION_ROOM = 56, OPEN_RADIUS = 10
@@ -63,6 +63,13 @@ class LightboxGrid extends KokoCard {
   static tag = 'kokonut-lightbox-grid'
   static cardName = 'Kokonut Lightbox Grid'
   static description = 'Camera snapshot wall whose tiles grow into a swipeable full-screen viewer.'
+  static form() {
+    return [
+      field('entities', sel.entities('camera'), 'Cameras'),
+      field('refresh', sel.number(1, 300, 1, 's'), 'Refresh every'),
+      field('images', sel.list({ url: ['Image URL', sel.text(), true], caption: ['Caption', sel.text()] }, 'url'), 'Or images'),
+    ]
+  }
   static defaults() { return { refresh: 10 } }
   static getStubConfig(hass) { return { entities: Object.keys(hass.states).filter((x) => x.startsWith('camera.')).slice(0, 4) } }
   validate(c) { if (!(Array.isArray(c.entities) && c.entities.length) && !(Array.isArray(c.images) && c.images.length)) throw new Error('kokonut-lightbox-grid: set "entities" (cameras) or "images"') }

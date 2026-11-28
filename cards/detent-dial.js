@@ -14,7 +14,7 @@
  *   size: 240                        # max diameter; shrinks to fit the card
  *   accent: '#ea580c'                # colour of the current tick
  */
-import { KokoCard, register, MotionValue, clamp, numericAdapter, friendlyName, formatState, debounce, reducedMotion, isUnavailable, escapeHtml } from './core.js'
+import { KokoCard, register, MotionValue, clamp, numericAdapter, friendlyName, formatState, debounce, reducedMotion, isUnavailable, escapeHtml, sel, field, row } from './core.js'
 
 const SWEEP = 270, START_ANGLE = -135, MAX_OVERSHOOT = 16, DETENT_PULL = 0.65, MAX_TICKS = 56
 const WAVE_HEIGHT = 9, WAVE_WIDTH = 12, DEAD_ZONE = 14, FLICK_THRESHOLD = 0.4, VELOCITY_WINDOW_MS = 80, COAST = 0.3
@@ -32,6 +32,14 @@ class DetentDial extends KokoCard {
   static tag = 'kokonut-detent-dial'
   static cardName = 'Kokonut Detent Dial'
   static description = 'Rotary knob with detents for AC temperature, volume, brightness or any number.'
+  static form() {
+    return [
+      field('entity', sel.entity(['climate', 'input_number', 'number', 'light', 'media_player', 'cover', 'fan', 'valve']), 'Entity', 'Climate, number, light, media volume, cover, fan or valve', { required: true }),
+      row(field('name', sel.text()), field('label', sel.text(), 'Label', 'Inside the knob')),
+      row(field('min', sel.number()), field('max', sel.number()), field('step', sel.number(null, null, 0.1))),
+      row(field('size', sel.number(120, 400, 1, 'px'), 'Size', 'Largest diameter'), field('accent', sel.text(), 'Accent colour')),
+    ]
+  }
   static defaults() { return { size: 240 } }
   static getStubConfig(hass) {
     const e = Object.keys(hass.states).find((x) => x.startsWith('climate.')) || Object.keys(hass.states).find((x) => x.startsWith('input_number.'))

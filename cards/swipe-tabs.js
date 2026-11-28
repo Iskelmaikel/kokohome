@@ -18,7 +18,7 @@
  *     - title: Bedroom
  *       card: { type: tile, entity: climate.bedroom_ac }
  */
-import { KokoCard, register, MotionValue, clamp, lerp, escapeHtml, icon, NestedCards, haptic, reducedMotion } from './core.js'
+import { KokoCard, register, MotionValue, clamp, lerp, escapeHtml, icon, NestedCards, haptic, reducedMotion, sel, field } from './core.js'
 
 const RUBBER_BAND = 0.35, SWIPE_VELOCITY = 0.11, AXIS_LOCK = 6, VELOCITY_WINDOW = 100, NEIGHBOUR_OPACITY = 0.35
 const SPRING = { stiffness: 420, damping: 38 }
@@ -53,6 +53,12 @@ class SwipeTabs extends KokoCard {
   static tag = 'kokonut-swipe-tabs'
   static cardName = 'Kokonut Swipe Tabs'
   static description = 'Swipeable tabs that hold any cards — rooms, floors or modes in one card.'
+  static form() {
+    return [
+      field('tabs', sel.list({ title: ['Title', sel.text(), true], icon: ['Icon', sel.icon()], cards: ['Cards', sel.yaml()] }, 'title'), 'Tabs', 'Each tab holds a list of card configurations', { required: true }),
+      field('default_tab', sel.number(0, 20), 'Open first', '0 is the first tab'),
+    ]
+  }
   static defaults() { return { default_tab: 0, swipe: true, card: false } }
   static getStubConfig() { return { tabs: [{ title: 'One', cards: [{ type: 'markdown', content: 'First tab' }] }, { title: 'Two', cards: [{ type: 'markdown', content: 'Second tab' }] }] } }
   validate(c) { if (!Array.isArray(c.tabs) || !c.tabs.length) throw new Error('kokonut-swipe-tabs: "tabs" must be a non-empty list') }

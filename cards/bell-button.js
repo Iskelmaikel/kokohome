@@ -13,7 +13,7 @@
  *   variant: default | compact | icon
  *   name: Doorbell alerts                   # shown beside the button (card mode)
  */
-import { KokoCard, register, escapeHtml, friendlyName, formatState, toggleEntity, haptic, reducedMotion, isUnavailable } from './core.js'
+import { KokoCard, register, escapeHtml, friendlyName, formatState, toggleEntity, haptic, reducedMotion, isUnavailable, sel, field, row } from './core.js'
 
 const STEP = 1 / 240
 const BELL_STIFFNESS = 380, BELL_DAMPING = 5, CLAPPER_STIFFNESS = 150, CLAPPER_DAMPING = 4
@@ -26,6 +26,16 @@ class BellButton extends KokoCard {
   static tag = 'kokonut-bell-button'
   static cardName = 'Kokonut Bell Button'
   static description = 'Notification toggle with a physically swinging bell that rings when your doorbell fires.'
+  static form() {
+    return [
+      field('entity', sel.entity(), 'Entity', 'On means notifying', { required: true }),
+      field('ring_entity', sel.entity(), 'Ring when this turns on'),
+      field('count_entity', sel.entity('sensor'), 'Count'),
+      field('name', sel.text(), 'Name', 'Shown beside the button'),
+      row(field('label', sel.text(), 'Off label'), field('subscribed_label', sel.text(), 'On label')),
+      field('variant', sel.choose(['default', 'compact', 'icon'])),
+    ]
+  }
   static defaults() { return { variant: 'default', label: 'Notify me', subscribed_label: 'Notifying' } }
   static getStubConfig(hass) {
     const e = Object.keys(hass.states).find((x) => x.startsWith('input_boolean.') || x.startsWith('automation.'))

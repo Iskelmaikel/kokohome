@@ -82,8 +82,8 @@
   const only = params.get('only')
   if (params.get('col')) document.documentElement.style.setProperty('--col', params.get('col'))
   if (dark) document.body.classList.add('dark')
-  // ?dist=1 tests the single-file HACS build instead of the separate files.
-  await import(params.get('dist') === '1' ? '../dist/kokohome.js' : '../kokohome.js')
+  // ?dist=1 tests the built single file instead of the separate source files.
+  await import(params.get('dist') === '1' ? '../kokohome.js' : '../index.js')
   // kokonut-lamp loads React from a CDN the test box cannot reach: stand in a plain box.
   if (params.get('lamp') === '1' && !customElements.get('kokonut-lamp')) customElements.define('kokonut-lamp', class extends HTMLElement {
     setConfig(c) { this.c = c; this.style.cssText = 'display:block;height:230px;border:1px dashed #999;border-radius:12px;padding:8px;font:12px sans-serif' ; this.textContent = 'lamp ' + c.entity }

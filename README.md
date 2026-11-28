@@ -77,7 +77,7 @@ Recorded in the test page (`test/record.mjs`) against mock entities. The grey do
 
 Without the button: in HACS open **⋮ → Custom repositories**, add `https://github.com/Iskelmaikel/kokohome` with type **Dashboard**, then download **Kokohome**.
 
-HACS loads `dist/kokohome.js`, which includes every card and the pull-cord lamp.
+HACS loads `kokohome.js`, one file with every card and the pull-cord lamp. If you added Kokohome by hand before, remove that resource so the cards aren't loaded twice.
 
 ### Manual
 
@@ -87,7 +87,7 @@ Add **one** dashboard resource (*Settings → Dashboards → ⋮ → Resources*)
 https://cdn.jsdelivr.net/gh/Iskelmaikel/kokohome@<commit-or-tag>/kokohome.js
 ```
 
-Pin a commit or tag (not `@main`). jsDelivr and your browser both cache aggressively, so bump the pin when you update. Then hard-refresh, or use *Reset frontend cache* in the companion app. The pull-cord lamp is a separate resource here (`kokonut-lamp.js`).
+Pin a commit or tag (not `@main`). jsDelivr and your browser both cache aggressively, so bump the pin when you update. Then hard-refresh, or use *Reset frontend cache* in the companion app. This one file includes every card and the pull-cord lamp.
 
 Use one way or the other, not both.
 
@@ -107,7 +107,7 @@ Every card accepts `card: false` to drop its frame, and `theme: light | dark` to
 | `kokonut-detent-dial` | A 270° knob with notches, overshoot and flick-coast. Sends one value after release. | `entity: climate.x` (or number / light / media volume / cover / fan) |
 | `kokonut-wheel-picker` | An iOS-style drum picker. Climate entities get Mode and Fan drums automatically; also handles selects, sources and alarm times. | `entity: climate.x` or `columns: [...]` |
 | `kokonut-liquid-slider` | A glass you fill with your finger, with waves, bubbles and a spring level. | `entity: media_player.x` · `color: sky/amber/emerald/violet/rose/orange` |
-| `kokonut-lamp` | Pull cord plus liquid brightness gauge for one light (included with HACS; a separate resource when installed manually). | `entity: light.x` |
+| `kokonut-lamp` | Pull cord plus liquid brightness gauge for one light (included in `kokohome.js`). | `entity: light.x` |
 
 ### Display
 
@@ -137,13 +137,13 @@ Each card's file under [`cards/`](cards/) starts with its full set of options.
 
 ### Older single-file cards
 
-`kokonut-lamp.js`, `kokonut-pull-cord.js`, `kokonut-liquid-gauge.js` and `kokonut-light-card.js` are the first, React-based experiments that load React from a CDN. The HACS build includes `kokonut-lamp.js`; the others are each loaded as their own resource.
+`kokonut-lamp.js`, `kokonut-pull-cord.js`, `kokonut-liquid-gauge.js` and `kokonut-light-card.js` are the first, React-based experiments that load React from a CDN. `kokohome.js` includes `kokonut-lamp.js`; the others are each loaded as their own resource.
 
 ## Development
 
 `node test/run.mjs --interact` renders every card in Chromium against a mock `hass` (see `test/mock-hass.js`), in light and dark, and runs gesture tests (`test/interactions.mjs`). It fails on any console error. Screenshots go to `test/shots/`. `node test/record.mjs [name …]` re-records the gallery GIFs into `docs/media/`.
 
-After changing `kokohome.js` or anything in `cards/`, run `node scripts/build-dist.mjs` to rebuild `dist/` for HACS, and commit it.
+The source entry is `index.js`. `kokohome.js` (and its copy in `dist/`) is built from `index.js`, `cards/` and `kokonut-lamp.js` by `node scripts/build-dist.mjs`; rebuild and commit it after every change, because that built file is what HACS and jsDelivr serve. `node test/run.mjs --interact --dist` runs the tests against the built file.
 
 ## License
 

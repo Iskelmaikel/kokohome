@@ -11,7 +11,7 @@
  * Kokonut UI is MIT licensed (https://github.com/kokonut-labs/kokonutui).
  */
 
-const VERSION = '1.0.2'
+const VERSION = '1.0.3'
 
 /* ------------------------------------------------------------------ easing */
 

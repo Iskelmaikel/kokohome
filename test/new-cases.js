@@ -12,14 +12,14 @@ export const CASES = [
   { id: 'bg-rain', wide: true, config: { type: 'custom:kokonut-rain-glass-background', title: 'Rainy day' } },
 ]
 CASES.push(
-  { id: 'tx-typing', config: { type: 'custom:kokonut-typing-text', texts: ['Welcome home', 'It is {sensor.outside_temperature} outside'], typos: true } },
+  { id: 'tx-typing', config: { type: 'custom:kokonut-typing-text', texts: ['Welcome home', 'It is {sensor.outside_temperature} outside'], typos: true, size: 30 } },
   { id: 'tx-dynamic', config: { type: 'custom:kokonut-dynamic-text', mode: 'cycle', words: ['Home', 'Away', 'Night'], interval: 900 } },
   { id: 'tx-decode', config: { type: 'custom:kokonut-dynamic-text', mode: 'decode', entity: 'sensor.living_room_temperature' } },
   { id: 'tx-glitch', config: { type: 'custom:kokonut-glitch-text', text: 'Signal Text', trigger: 'hover' } },
   { id: 'tx-extruded', config: { type: 'custom:kokonut-extruded-text', text: 'Extruded', accent: '#f97316' } },
   { id: 'tx-plucked', config: { type: 'custom:kokonut-plucked-text', text: 'Pluck me' } },
   { id: 'tx-cradle', config: { type: 'custom:kokonut-cradle-text', text: 'Cradle' } },
-  { id: 'tx-spoiler', config: { type: 'custom:kokonut-spoiler-text', text: 'The code is 4821' } },
+  { id: 'tx-spoiler', config: { type: 'custom:kokonut-spoiler-text', text: 'The code is 4821', size: 30 } },
   { id: 'tx-marker', config: { type: 'custom:kokonut-marker-text', text: 'Bins go out ==tonight==, the ((green)) one is __full__ and [[{sensor.outside_temperature}]] ~~sunny~~.' } },
   { id: 'tx-shadow', config: { type: 'custom:kokonut-shadow-text', text: 'Sundial' } },
 )

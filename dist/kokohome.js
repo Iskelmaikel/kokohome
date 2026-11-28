@@ -9329,7 +9329,7 @@ button:active { transform: scale(.98); } button:focus-visible { outline: 2px sol
 .caps { display: inline-flex; gap: 4px; }
 kbd { display: inline-grid; place-items: center; min-width: 22px; height: 22px; padding: 0 5px; box-sizing: border-box; border-radius: 6px; font: 600 11px/1 ui-sans-serif, system-ui; color: var(--k-fg-2); background: var(--k-sunken); box-shadow: inset 0 -2px 0 var(--k-line), 0 1px 0 rgb(0 0 0/.06); transition: transform .08s, box-shadow .08s; }
 :host([dark]) kbd { background: #27272a; box-shadow: inset 0 -2px 0 #09090b; }
-kbd.down { transform: translateY(1.5px); box-shadow: inset 0 0 0 var(--k-line); }`
+kbd.down { transform: translateY(1.5px); box-shadow: inset 0 0 0 var(--k-line); background: var(--k-accent); color: #fff; }`
   }
   keys() { return String(this.config.shortcut || 'mod+k').toLowerCase().split('+').map((k) => k.trim()).filter(Boolean) }
   render() {
@@ -11333,11 +11333,11 @@ class ScrollIndex extends KokoCard {
   validate(c) { if (c.sections && !Array.isArray(c.sections)) throw new Error('sections must be a list') }
   css() {
     return `.k-card { position: relative; padding: 0; }
-.sc { height: var(--h); overflow: auto; overscroll-behavior: contain; padding: 4px 44px 16px 14px; scroll-behavior: smooth; scrollbar-width: none; }
+.sc { height: var(--h); overflow: auto; overscroll-behavior: contain; padding: 0 44px 16px 14px; scroll-behavior: smooth; scrollbar-width: none; }
 .sc::-webkit-scrollbar { display: none; }
 @media (prefers-reduced-motion: reduce) { .sc { scroll-behavior: auto } }
 section { padding-top: 10px; }
-section h4 { position: sticky; top: -4px; z-index: 2; margin: 0 -4px 8px; padding: 8px 4px; font: 600 13px/1 inherit; letter-spacing: .04em; text-transform: uppercase; color: var(--k-fg-3); background: linear-gradient(var(--k-bg) 70%, transparent); }
+section h4 { position: sticky; top: 0; z-index: 2; margin: 0 -4px 8px; padding: 8px 4px; font: 600 13px/1 inherit; letter-spacing: .04em; text-transform: uppercase; color: var(--k-fg-3); background: var(--k-bg); box-shadow: 0 8px 8px -8px var(--k-bg); }
 section .body { display: grid; gap: 8px; }
 .rail { position: absolute; top: 12px; bottom: 12px; right: 6px; width: 30px; display: flex; flex-direction: column; justify-content: space-between; align-items: flex-end; touch-action: none; cursor: pointer; }
 .tk { position: relative; height: 2px; width: 8px; border-radius: 1px; background: var(--k-line); transition: width .15s, background .15s; }
@@ -11363,7 +11363,7 @@ section .body { display: grid; gap: 8px; }
     const secAt = (y) => { const r = rail.getBoundingClientRect(); return clamp(Math.floor(((y - r.top) / r.height) * secs.length), 0, secs.length - 1) }
     const swell = (y) => { const r = rail.getBoundingClientRect(); ticks.forEach((t, k) => { const ty = r.top + (k / (n - 1)) * r.height, d = Math.abs(ty - y); t.style.width = d < 40 ? `${8 + (1 - d / 40) * 16}px` : '' }) }
     const showTip = (y, i) => { const r = this.$('.k-card').getBoundingClientRect(); tip.style.top = `${y - r.top}px`; tip.textContent = secs[i] ? secs[i].title : ''; tip.classList.add('on') }
-    const jump = (i) => { const el = this.$(`section[data-i="${i}"]`); if (el) sc.scrollTop = el.offsetTop - 4 }
+    const jump = (i) => { const el = this.$(`section[data-i="${i}"]`); if (el) sc.scrollTop = el.offsetTop }
     let down = false, last = -1
     rail.addEventListener('pointermove', (e) => { swell(e.clientY); const i = secAt(e.clientY); showTip(e.clientY, i); if (down && i !== last) { last = i; haptic('selection'); jump(i) } })
     rail.addEventListener('pointerdown', (e) => { down = true; rail.setPointerCapture(e.pointerId); last = secAt(e.clientY); jump(last); showTip(e.clientY, last); haptic() })

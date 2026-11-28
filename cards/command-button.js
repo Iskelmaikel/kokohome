@@ -31,7 +31,7 @@ button:active { transform: scale(.98); } button:focus-visible { outline: 2px sol
 .caps { display: inline-flex; gap: 4px; }
 kbd { display: inline-grid; place-items: center; min-width: 22px; height: 22px; padding: 0 5px; box-sizing: border-box; border-radius: 6px; font: 600 11px/1 ui-sans-serif, system-ui; color: var(--k-fg-2); background: var(--k-sunken); box-shadow: inset 0 -2px 0 var(--k-line), 0 1px 0 rgb(0 0 0/.06); transition: transform .08s, box-shadow .08s; }
 :host([dark]) kbd { background: #27272a; box-shadow: inset 0 -2px 0 #09090b; }
-kbd.down { transform: translateY(1.5px); box-shadow: inset 0 0 0 var(--k-line); }`
+kbd.down { transform: translateY(1.5px); box-shadow: inset 0 0 0 var(--k-line); background: var(--k-accent); color: #fff; }`
   }
   keys() { return String(this.config.shortcut || 'mod+k').toLowerCase().split('+').map((k) => k.trim()).filter(Boolean) }
   render() {

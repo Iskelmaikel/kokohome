@@ -65,6 +65,120 @@ Recorded in the test page (`test/record.mjs`) against mock entities. The grey do
 </tr>
 </table>
 
+### New in 1.1
+
+#### Backgrounds
+
+<table>
+<tr>
+<td width="50%"><b>Dot field</b><br>Dots part around the pointer; a tap sends a shockwave.<br><img src="docs/media/dot-field.gif" alt="Dot field: a dot grid parts around the pointer and a ring ripples out" width="100%"></td>
+<td width="50%"><b>Background paths</b><br>Flowing ribbons bend away from the pointer.<br><img src="docs/media/background-paths.gif" alt="Background paths: ribbons of lines flow and bend around the pointer" width="100%"></td>
+</tr>
+<tr>
+<td><b>Shape hero</b><br>A pile of shapes with physics; grab and throw them.<br><img src="docs/media/shape-hero.gif" alt="Shape hero: shapes are picked up and thrown across the card" width="100%"></td>
+<td><b>Wind</b><br>Streaks with trails; the pointer leaves a swirl.<br><img src="docs/media/wind.gif" alt="Wind: wind streaks swirl where the pointer passes" width="100%"></td>
+</tr>
+<tr>
+<td><b>Topo</b><br>Contour lines; the pointer raises a hill.<br><img src="docs/media/topo-background.gif" alt="Topo: contour lines bend into a hill under the pointer" width="100%"></td>
+<td><b>Drape</b><br>A curtain of springy pleats.<br><img src="docs/media/drape-background.gif" alt="Drape: a curtain sways and parts as the pointer moves through" width="100%"></td>
+</tr>
+<tr>
+<td><b>Halftone</b><br>A dot screen of a camera, image or sphere, with a loupe.<br><img src="docs/media/halftone-background.gif" alt="Halftone: a halftone sphere with a magnifying loupe following the pointer" width="100%"></td>
+<td><b>Ink</b><br>Text made of ink that bleeds when stirred.<br><img src="docs/media/ink-background.gif" alt="Ink: dragging through the words smears them into ink" width="100%"></td>
+</tr>
+<tr>
+<td><b>Caustics</b><br>Pool-floor light; taps make rings.<br><img src="docs/media/caustics-background.gif" alt="Caustics: water caustics with rings where it is tapped" width="100%"></td>
+<td><b>Rain on glass</b><br>Raindrops on a window over a camera or image.<br><img src="docs/media/rain-glass-background.gif" alt="Rain on glass: raindrops run down a misty window" width="100%"></td>
+</tr>
+</table>
+
+#### Text
+
+<table>
+<tr>
+<td width="50%"><b>Typing</b><br>Types and deletes lines, with the odd typo.<br><img src="docs/media/typing-text.gif" alt="Typing: text is typed, corrected and deleted" width="100%"></td>
+<td width="50%"><b>Dynamic</b><br>Cycles, morphs or decodes between words.<br><img src="docs/media/dynamic-text.gif" alt="Dynamic: the word cycles between Home, Away and Night" width="100%"></td>
+</tr>
+<tr>
+<td><b>Decode</b><br>A sensor value decodes when it changes.<br><img src="docs/media/decode-text.gif" alt="Decode: a temperature scrambles and decodes to a new value" width="100%"></td>
+<td><b>Glitch</b><br>RGB-split glitch on hover, idle or change.<br><img src="docs/media/glitch-text.gif" alt="Glitch: the text glitches while hovered" width="100%"></td>
+</tr>
+<tr>
+<td><b>Extruded</b><br>3D letters lit by the pointer; press them in.<br><img src="docs/media/extruded-text.gif" alt="Extruded: extruded letters cast shadows away from the pointer" width="100%"></td>
+<td><b>Plucked</b><br>Letters on a string you can pluck.<br><img src="docs/media/plucked-text.gif" alt="Plucked: the line of letters is plucked and vibrates" width="100%"></td>
+</tr>
+<tr>
+<td><b>Cradle</b><br>Letters on a Newton's cradle.<br><img src="docs/media/cradle-text.gif" alt="Cradle: the first letter swings and knocks the last one out" width="100%"></td>
+<td><b>Spoiler</b><br>Hidden under specks until tapped.<br><img src="docs/media/spoiler-text.gif" alt="Spoiler: specks blow away to reveal the text" width="100%"></td>
+</tr>
+<tr>
+<td><b>Marker</b><br>Hand-drawn highlights, circles and underlines.<br><img src="docs/media/marker-text.gif" alt="Marker: a highlight, circle and underline are drawn in turn" width="100%"></td>
+<td><b>Shadow</b><br>A sundial: shadows follow the sun or the clock.<br><img src="docs/media/shadow-text.gif" alt="Shadow: long shadows swing with the pointer as a lamp" width="100%"></td>
+</tr>
+</table>
+
+#### Buttons
+
+<table>
+<tr>
+<td width="50%"><b>V0 button</b><br>A crisp pill with an outbound arrow.<br><img src="docs/media/v0-button.gif" alt="V0 button: the arrow nudges on hover" width="100%"></td>
+<td width="50%"><b>Gradient button</b><br>Gradient border; the glow brightens when on.<br><img src="docs/media/gradient-button.gif" alt="Gradient button: the button glows brighter when switched on" width="100%"></td>
+</tr>
+<tr>
+<td><b>Magnet button</b><br>Iron filings tilt towards the pointer.<br><img src="docs/media/magnet-button.gif" alt="Magnet button: iron filings around the button turn towards the pointer" width="100%"></td>
+<td><b>Command button</b><br>Shows its shortcut; the real keys press it.<br><img src="docs/media/command-button.gif" alt="Command button: keycaps sink as Ctrl Shift L is pressed" width="100%"></td>
+</tr>
+<tr>
+<td><b>Slide text button</b><br>The label slides to a second line.<br><img src="docs/media/slide-text-button.gif" alt="Slide text button: the label rolls up to reveal a second line" width="100%"></td>
+<td><b>Tear button</b><br>Tear the stub off to confirm.<br><img src="docs/media/tear-button.gif" alt="Tear button: the ticket stub is torn off and the action is done" width="100%"></td>
+</tr>
+<tr>
+<td><b>Morph popover</b><br>Morphs into a panel to send a note.<br><img src="docs/media/morph-popover.gif" alt="Morph popover: the button grows into a note panel and sends it" width="100%"></td>
+<td><b>Undo button</b><br>A countdown ring before the action runs.<br><img src="docs/media/undo-button.gif" alt="Undo button: a ring counts down, then shows done" width="100%"></td>
+</tr>
+<tr>
+<td><b>Save button</b><br>Adds an item to a to-do list.<br><img src="docs/media/save-button.gif" alt="Save button: the bookmark fills with a burst: saved" width="100%"></td>
+<td><b>Cart button</b><br>Add to cart, steppers, subtotal and checkout.<br><img src="docs/media/cart-button.gif" alt="Cart button: items fly into the bag and the subtotal updates" width="100%"></td>
+</tr>
+</table>
+
+#### Cards
+
+<table>
+<tr>
+<td width="50%"><b>Throw deck</b><br>Flick cards away; tap for details.<br><img src="docs/media/throw-deck.gif" alt="Throw deck: cards are flicked off the top of the deck" width="100%"></td>
+<td width="50%"><b>Widget grid</b><br>Bento widgets you rearrange and resize.<br><img src="docs/media/widget-grid.gif" alt="Widget grid: edit mode jiggles the widgets and one is resized" width="100%"></td>
+</tr>
+<tr>
+<td><b>Currency transfer</b><br>A step rail driven by a status entity.<br><img src="docs/media/currency-transfer.gif" alt="Currency transfer: the rail steps through Initiated, Converting, Sent" width="100%"></td>
+<td><b>Page flip</b><br>Pages of cards that curl over in 3D.<br><img src="docs/media/page-flip.gif" alt="Page flip: the page corner is dragged and the page turns" width="100%"></td>
+</tr>
+<tr>
+<td><b>Receipt printer</b><br>Prints line by line; pull to tear.<br><img src="docs/media/receipt-printer.gif" alt="Receipt printer: a receipt prints out and is torn off" width="100%"></td>
+<td><b>Boarding pass</b><br>A trip or calendar event; changes roll in.<br><img src="docs/media/boarding-pass.gif" alt="Boarding pass: the gate and time change with a strikethrough" width="100%"></td>
+</tr>
+</table>
+
+#### Navigation
+
+<table>
+<tr>
+<td width="50%"><b>Split nav</b><br>A view switcher; drag to scrub.<br><img src="docs/media/split-nav.gif" alt="Split nav: the pill is dragged across the segments" width="100%"></td>
+<td width="50%"><b>Account menu</b><br>Risky items need a press-and-hold.<br><img src="docs/media/account-menu.gif" alt="Account menu: the menu opens and a risky item is held to confirm" width="100%"></td>
+</tr>
+<tr>
+<td><b>Command palette</b><br>⌘K to find and control anything.<br><img src="docs/media/command-palette.gif" alt="Command palette: typing lamp filters the palette to two lights" width="100%"></td>
+<td><b>Smooth drawer</b><br>A draggable bottom sheet of cards.<br><img src="docs/media/smooth-drawer.gif" alt="Smooth drawer: a sheet slides up and is dragged away" width="100%"></td>
+</tr>
+<tr>
+<td><b>Marking menu</b><br>Hold for a radial menu; flick to pick.<br><img src="docs/media/marking-menu.gif" alt="Marking menu: a radial menu opens and Bright is picked" width="100%"></td>
+<td><b>Scroll index</b><br>Sections with a tick-rail index.<br><img src="docs/media/scroll-index.gif" alt="Scroll index: dragging the rail jumps between sections" width="100%"></td>
+</tr>
+<tr>
+<td><b>Stack panel</b><br>Settings-style drill-down.<br><img src="docs/media/stack-panel.gif" alt="Stack panel: a row is opened, a light toggled, then back" width="100%"></td>
+</tr>
+</table>
+
 ## Install
 
 ### HACS (recommended)
